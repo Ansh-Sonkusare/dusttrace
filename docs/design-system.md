@@ -68,10 +68,13 @@ Writing rules: sentence case everywhere. No all-caps eyebrows, no labels stacked
 | `.banner` | Amber outline on dust tint, for honesty notices (synthetic data) |
 | `.pill` | Status or mode chip; tinted fill + coloured border |
 | `.meter` | Priority score as segments, one per component; upwind is the one amber segment, the rest are greys, with a key below |
+| Dust Score pill (Inspect today) | On a site the Dust Score moved: "Dust Score 31.5: inspect first" in the avoid tone, "Dust Score 86: fewer routine visits" in the go tone |
 | `.wards` | Ward switcher in the top bar: a pill-shaped segmented control; the current ward is bold on the panel colour, the other is grey text. Never amber, never a status colour |
 | `@media print` | Weekly report prints on white: rail, top bar and banner hidden, panels kept whole |
 | `.meter.split` | Data check: where the run's station hours came from. Measured is light grey `#C9C9CE`, filled from CAMS is amber `--dust-mark`, synthetic is dark grey `#4A4A50`; key below with percentages |
-| Public site page (`/s/[id]`) | No console rail; one 640 px column, phone first. Big light score numeral, band pill (Good go, Fair caution, Poor avoid), grey part bars, demo banner, 44 px report choices |
+| Public site page (`/s/[id]`) | No console rail; one 640 px column, phone first. Big light score numeral, band pill (Good go, Fair caution, Poor avoid), grey part bars, demo banner, 44 px report choices. Beside the score (stacked under 560 px): PM10 at the nearest real station as a second light numeral, with the station's name, distance, IST time and a Measured (plain) or Model-filled (dust) pill, and the line that it is not the site's own reading |
+| Public map (`/map`) | Same public column at 1100 px, ward switcher (`.wards`), the OpenFreeMap dark basemap with the ward boundary, one 34 px disc per scored site in its band colour with the score in black, a dashed white ring for demo sites; legend dots and a table, lowest score first, below |
+| Board view (`/s/[id]/board`) | For a screen at the site gate, sized to the viewport (1920×1080 first): 88 px site name, three glass panels (Dust Score and PM10 numerals at about 210 px Light, the QR code on its own white quiet zone), body text about 26 px; reloads every 5 minutes; stacks into one column under 900 px |
 | `TrustPill` | Sensor trust score and band: Trusted (go), Check (caution), Untrusted (avoid); "No sensor" plain |
 
 ## Charts

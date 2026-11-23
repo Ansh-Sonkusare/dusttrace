@@ -1,9 +1,11 @@
 import { notFound } from "next/navigation";
 import Logo from "@/components/Logo";
+import NearbyPm from "@/components/NearbyPm";
 import WindowStrip from "@/components/WindowStrip";
-import { getDustScores, getLatestRun, getSite, getWard, getWindows } from "@/lib/queries";
+import { getDustScores, getLatestRun, getSite, getStationPm, getWard, getWindows } from "@/lib/queries";
 import { REPORT_KINDS } from "@/lib/report";
 import { SCORE_BAND, SCORE_PART } from "@/lib/format";
+import { stationPm } from "@/lib/stationPm";
 
 export const dynamic = "force-dynamic";
 
@@ -19,8 +21,9 @@ export default async function PublicSitePage({ params, searchParams }: {
 }) {
   const [{ id }, { r }] = await Promise.all([params, searchParams]);
   const site = await getSite(id);
-  const [run, ward] = await Promise.all([getLatestRun(site?.ward_id), getWard(site?.ward_id)]);
+  const [run, ward, pmRows] = await Promise.all([getLatestRun(site?.ward_id), getWard(site?.ward_id), getStationPm(id)]);
   if (!site) notFound();
+  const pm = stationPm(pmRows, new Date());
   const [scores, windows] = run ? await Promise.all([getDustScores(run.id, id), getWindows(run.id, id)]) : [[], []];
   const s = scores[0];
   const band = s ? SCORE_BAND[s.band] : null;
@@ -35,16 +38,25 @@ export default async function PublicSitePage({ params, searchParams }: {
       {r && MESSAGE[r] && <div className={`banner ${r === "sent" ? "ok" : ""}`} role="status">{MESSAGE[r]}</div>}
 
       <section className="panel">
-        <div className="pb score">
-          {s && band ? (
-            <>
-              <div className="score-v"><span className="tab">{Math.round(s.score)}</span><small>/100</small></div>
-              <div>
-                <span className={`pill ${band.tone}`}>{band.label}</span>
-                <p className="small" style={{ margin: "8px 0 0" }}>{band.meaning}</p>
-              </div>
-            </>
-          ) : <p className="small muted">No score yet.</p>}
+        <div className="pb score-pm">
+          <div>
+            <h2>Dust Score</h2>
+            <div className="score">
+              {s && band ? (
+                <>
+                  <div className="score-v"><span className="tab">{Math.round(s.score)}</span><small>/100</small></div>
+                  <div>
+                    <span className={`pill ${band.tone}`}>{band.label}</span>
+                    <p className="small" style={{ margin: "8px 0 0" }}>{band.meaning}</p>
+                  </div>
+                </>
+              ) : <p className="small muted">No score yet.</p>}
+            </div>
+          </div>
+          <div>
+            <h2>PM10 at the nearest station</h2>
+            <NearbyPm pm={pm} />
+          </div>
         </div>
         {s && (
           <div className="pb" style={{ paddingTop: 0 }}>
@@ -93,6 +105,7 @@ export default async function PublicSitePage({ params, searchParams }: {
           <p className="small muted" style={{ margin: "10px 0 0" }}>Reports go to the ward environment officer. An officer checks them before they count toward the score. We keep no name or number, only a scrambled code of your connection to stop spam.</p>
         </div>
       </section>
+      <p className="small" style={{ margin: 0 }}><a href={`/map?ward=${site.ward_id}`}>All sites on the map</a></p>
       <footer className="small muted">DustTrace · Team ARA IGNITE</footer>
     </main>
   );

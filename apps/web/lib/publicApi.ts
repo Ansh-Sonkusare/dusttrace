@@ -36,6 +36,8 @@ export function publicWindows<R extends { site_id: string; ts: string; status: s
   }));
 }
 
-export function publicScores<R extends { site_id: string; name: string; score: number; band: string; demo: boolean }>(rows: R[]) {
-  return rows.map((r) => ({ site_id: r.site_id, name: r.name, score: Math.round(r.score), band: r.band, demo: r.demo }));
+// Also the only data the public map page sends to the browser.
+export function publicScores<R extends { site_id: string; name: string; score: number; band: string; demo: boolean; lat: number; lon: number }>(rows: R[]) {
+  return rows.map((r) => ({ site_id: r.site_id, name: r.name, score: Math.round(r.score), band: r.band, demo: r.demo, lat: r.lat, lon: r.lon }));
 }
+export type PublicScore = ReturnType<typeof publicScores>[number];
