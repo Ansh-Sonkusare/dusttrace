@@ -3,7 +3,7 @@ import { siteLabel } from "@/lib/sites";
 import TopBar from "@/components/TopBar";
 import NoRun from "@/components/Empty";
 import { logOutcome } from "@/lib/actions";
-import { OUTCOMES, routeOrder } from "@/lib/officer";
+import { OUTCOMES, dueForVisit, routeOrder } from "@/lib/officer";
 import { getLatestRun, getOfficerActions, getRanking, getRecentInspections, getWard } from "@/lib/queries";
 import { ACTION_LABEL, dayHour } from "@/lib/format";
 
@@ -14,7 +14,7 @@ export default async function OfficerPage() {
   if (!ward || !run) return (<><TopBar ward={ward} run={run} /><main className="view"><NoRun /></main></>);
   const [ranking, todo, recent] = await Promise.all([getRanking(run.id), getOfficerActions(), getRecentInspections()]);
   // Visit the sites with something to look at, nearest first from the ward office.
-  const due = ranking.filter((r) => r.score >= 5 || todo.some((t) => t.site_id === r.site_id));
+  const due = dueForVisit(ranking, todo.map((t) => t.site_id));
   const stops = routeOrder({ lat: ward.center_lat, lon: ward.center_lon }, due);
 
   return (
