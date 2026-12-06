@@ -1,6 +1,7 @@
 """Database integration tests. They need TEST_DATABASE_URL (Postgres + PostGIS) and skip without it."""
 
 import json
+import re
 
 import numpy as np
 import psycopg
@@ -161,6 +162,31 @@ def test_run_ranks_every_site_for_inspection(conn, settings):
     by_site = {r[0]: r for r in rows}
     assert by_site["D"][3]["unsensored"] > 0 and by_site["A"][3]["unsensored"] == 0
     assert by_site["C"][3]["trust"] > by_site["A"][3]["trust"]  # C's monitor is untrusted
+
+
+def test_run_stores_each_station_s_back_trajectory_as_the_ranking_read_it(conn, settings):
+    pipeline.ingest(conn, settings, mode="synthetic", days=60)
+    out = pipeline.run(conn, settings)
+    rid, t0 = out["run_id"], pd.Timestamp(out["issued_at"])
+    rows = conn.execute("""select s.name, t.ts, t.p_exceed, st_x(st_startpoint(t.geom)) - s.lon, st_y(st_startpoint(t.geom)) - s.lat,
+                                  st_npoints(t.geom), t.sites
+                             from back_trajectories t join stations s on s.id = t.station_id where t.run_id=%s""", (rid,)).fetchall()
+    assert len(rows) == 24 * len(out["stations"])  # each station, each hour the ranking reads
+    assert {r[1] for r in rows} == {t0 + pd.Timedelta(hours=h) for h in range(1, 25)}
+    assert all(abs(r[3]) < 1e-9 and abs(r[4]) < 1e-9 and r[5] >= 2 for r in rows)  # from the station, upwind
+    assert all(r[6] == [] for r in rows if r[2] < 0.4)
+    upwind = 0
+    for site, reasons in conn.execute("select site_id, reasons from inspection_rank where run_id=%s", (rid,)).fetchall():
+        hours = {r[1] for r in rows if any(x["site_id"] == site for x in r[6])}
+        said = next((x for x in reasons if x.startswith("Sits upwind of")), None)
+        if said is None:
+            continue
+        upwind += 1
+        m = re.match(r"Sits upwind of (.+) for (\d+) likely-spike hours?(?:, and of other stations for (\d+))?\.", said)
+        station, n, rest = m.group(1), int(m.group(2)), int(m.group(3) or 0)
+        assert n + rest == len(hours)
+        assert len({r[1] for r in rows if r[0] == station and any(x["site_id"] == site for x in r[6])}) >= n
+    assert upwind  # demo site A sits upwind of a station in the synthetic winter
 
 
 def _case_actions(conn, site):

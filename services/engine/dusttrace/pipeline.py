@@ -269,8 +269,9 @@ def run(conn, settings: Settings) -> dict:
     plans = exposure.plan(hours)
     db.write_site_hours(conn, run_id, hours, plans)
     db.write_exposure_avoided(conn, run_id, plans)
-    ranked = rank_sites(conn, ward_id, sites, list(active), future, ward_fc, audits)
+    ranked, lines = rank_sites(conn, ward_id, sites, list(active), future, ward_fc, audits)
     db.write_ranking(conn, run_id, ranked)
+    db.write_trajectories(conn, run_id, lines)
     known = sites.set_index("id")["sensor_known"].to_dict()
     db.write_dust_scores(conn, run_id, score_sites(conn, ward_id, ranked, audits, known))
     windy = signature.dry_windy_hours(wx, t0, settings.horizon_hours)
@@ -297,21 +298,24 @@ def run(conn, settings: Settings) -> dict:
 
 
 def rank_sites(conn, ward_id: str, sites: pd.DataFrame, station_ids: list[str], future: pd.DataFrame,
-               ward_p: pd.Series, audits) -> list:
-    """The ranked inspection list (F4) for the next 24 h of the forecast."""
+               ward_p: pd.Series, audits) -> tuple[list, list]:
+    """The ranked inspection list (F4) for the next 24 h of the forecast, and the stations' back-trajectories it
+    read, which the console map draws."""
     st = db.read_frame(conn, "select id, name, lat, lon from stations where id = any(%s)", (station_ids,))
     stations = [{"id": r.id, "name": r.name, "lat": float(r.lat), "lon": float(r.lon)} for r in st.itertuples()]
     site_list = [{"id": r.id, "name": r.name, "lat": r.lat, "lon": r.lon,
                   "sensor_known": bool(getattr(r, "sensor_known", True))} for r in sites.itertuples()]
-    up = attribution.upwind_details(site_list, stations, future.head(24), ward_p)
+    lines = attribution.back_trajectories(site_list, stations, future.head(24), ward_p)
+    up = attribution.upwind_details(site_list, lines)
     trust = {a.site_id: a.score for a in audits}
     signals = db.site_signals(conn, ward_id)
     rows = [{"site_id": s["id"], "name": s["name"], "upwind": up[s["id"]]["exposure"],
              "upwind_station": up[s["id"]]["station"], "upwind_hours": up[s["id"]]["hours"],
+             "upwind_station_hours": up[s["id"]]["station_hours"],
              "trust": trust.get(s["id"]), "has_sensor": s["id"] in trust, "sensor_known": s["sensor_known"],
              "reports": signals.get(s["id"], {}).get("reports", 0),
              "violations": signals.get(s["id"], {}).get("violations", 0)} for s in site_list]
-    return attribution.rank(rows)
+    return attribution.rank(rows), lines
 
 
 def score_sites(conn, ward_id: str, ranked, audits, sensor_known: dict | None = None) -> dict:

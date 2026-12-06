@@ -423,6 +423,18 @@ def write_ranking(conn, run_id: int, ranked) -> None:
         )
 
 
+def write_trajectories(conn, run_id: int, lines) -> None:
+    """Each station's back-trajectory per hour (attribution.Trajectory), from the station back upwind."""
+    with conn.cursor() as cur:
+        cur.executemany(
+            """insert into back_trajectories (run_id, station_id, ts, p_exceed, geom, sites)
+               values (%s,%s,%s,%s, st_setsrid(st_geomfromgeojson(%s), 4326), %s)""",
+            [(run_id, t.station_id, t.ts.to_pydatetime(), t.p_exceed,
+              json.dumps({"type": "LineString", "coordinates": [[round(lon, 6), round(lat, 6)] for lat, lon in t.path]}),
+              json.dumps(t.passes)) for t in lines if len(t.path) >= 2],
+        )
+
+
 def pending_requests(conn, site_id: str) -> list[dict]:
     rows = conn.execute("""select a.action, a.deadline from case_actions a join cases c on c.id = a.case_id
                             where c.site_id=%s and c.closed_at is null and a.phase='final'
