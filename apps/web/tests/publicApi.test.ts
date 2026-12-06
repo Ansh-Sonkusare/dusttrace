@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { API_LIMIT, apiRateLimit, publicForecast, publicScores, publicWindows } from "../lib/publicApi";
+import { API_LIMIT, apiRateLimit, publicForecast, publicHours, publicScores, publicWindows } from "../lib/publicApi";
 import { isPublicPath } from "../lib/auth";
 
 const run = { id: 11, issued_at: "2026-10-12T08:00:00.000Z", created_at: "2026-10-12T08:20:00.000Z", data_mode: "filled" as const,
@@ -54,6 +54,12 @@ describe("public API", () => {
       reason: "Plume reaches Marol Maternity Home" }], [{ id: "osm-way-1", name: "Metro Casting Yard", demo: false, source: "osm", lat: 19.1, lon: 72.8 }]);
     expect(w).toEqual([{ site_id: "osm-way-1", name: "Metro Casting Yard", source: "osm", demo: false, lat: 19.1, lon: 72.8,
       hours: [{ ts: "2026-10-12T09:00:00.000Z", status: "avoid" }] }]);
+  });
+
+  it("the public site page's window strip gets the hour and status only", () => {
+    const rows = [{ site_id: "osm-way-1", ts: "2026-10-12T09:00:00.000Z", status: "avoid" as const, exposed_people: 900,
+      sensitive_hit: true, reason: "Plume reaches Marol Maternity Home; homes for about 7,440 people" }];
+    expect(publicHours(rows)).toEqual([{ ts: "2026-10-12T09:00:00.000Z", status: "avoid" }]);
   });
 
   it("dust scores keep the score, band and position only", () => {

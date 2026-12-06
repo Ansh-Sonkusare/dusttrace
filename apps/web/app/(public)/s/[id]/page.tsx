@@ -4,6 +4,7 @@ import NearbyPm from "@/components/NearbyPm";
 import WindowStrip from "@/components/WindowStrip";
 import ReportForm from "@/components/ReportForm";
 import { getDustScores, getLatestRun, getSite, getStationPm, getWard, getWindows } from "@/lib/queries";
+import { publicHours } from "@/lib/publicApi";
 import { REPORT_ERROR, REPORT_KINDS } from "@/lib/report";
 import { SCORE_BAND, SCORE_PART } from "@/lib/format";
 import { publicNotice } from "@/lib/sites";
@@ -82,7 +83,7 @@ export default async function PublicSitePage({ params, searchParams }: {
         <section className="panel">
           <div className="ph"><h2>When this site plans dusty work</h2></div>
           <div className="pb">
-            <WindowStrip rows={windows.slice(0, 24)} tall />
+            <WindowStrip rows={publicHours(windows.slice(0, 24))} tall />
             <p className="small muted" style={{ margin: "8px 0 0" }}>Next 24 hours. Green: dusty work is fine. Amber: take care. Red: dusty work should wait, because dust would reach a school, hospital or homes.</p>
           </div>
         </section>

@@ -1,3 +1,4 @@
+import type { Status } from "./queries";
 // Public read API (PRD F5, issue #37) for MPCB and researchers: forecast, Safe-Work Windows and Dust
 // Scores. Shapes are explicit so nothing personal or internal leaks: no receptor names, people counts,
 // officer notes or citizen reports. Pure, so they're unit-tested.
@@ -50,6 +51,12 @@ export function publicWindows<R extends { site_id: string; ts: string; status: s
   return sites.filter((s) => by.has(s.id)).map((s) => ({
     site_id: s.id, name: s.name, source: s.source ?? "seed", demo: s.demo, lat: s.lat, lon: s.lon, hours: by.get(s.id)!,
   }));
+}
+
+// The public site page's Safe-Work Windows strip: the hour and its status, never the reason, which names
+// schools, hospitals and how many people live nearby.
+export function publicHours<R extends { ts: string; status: Status }>(rows: R[]): { ts: string; status: Status }[] {
+  return rows.map((r) => ({ ts: r.ts, status: r.status }));
 }
 
 // Also the only data the public map page sends to the browser.
