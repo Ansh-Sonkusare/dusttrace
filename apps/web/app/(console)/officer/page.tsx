@@ -23,7 +23,7 @@ export default async function OfficerPage() {
       <main className="view officer">
         <div>
           <h1>Today&apos;s visits</h1>
-          <p className="lede">{stops.length} sites in visiting order from the ward office. Log what you find; the next forecast run re-ranks the list and the agent counts confirmed violations.</p>
+          <p className="lede">{stops.length} sites in visiting order from the ward office. A site whose Dust Score is below 40 is always on the list; one at 80 or more gets no routine visit, only one for an open action. Log what you find; the next forecast run re-ranks the list and the agent counts confirmed violations.</p>
         </div>
         {stops.length === 0 && <section className="panel"><div className="pb"><p className="small muted">Nothing needs a visit in this forecast.</p></div></section>}
         <ol className="list">
