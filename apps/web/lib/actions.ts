@@ -1,11 +1,13 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { canAnswerPhoto, parsePhotoReply } from "./cases";
 import { q } from "./db";
 import { parseOutcome } from "./officer";
+import { cleanJpeg, type Jpeg } from "./photo";
 import { planSecret, verifySite } from "./plan";
 import { getReportedPlaces } from "./queries";
-import { parseReview } from "./report";
+import { parseReview, REPORT_ERROR } from "./report";
 import { candidateSite, parseCandidateVerdict, placeSite } from "./sites";
 
 // An officer approves or declines an action the policy engine proposed (route L1 or L2).
@@ -20,6 +22,39 @@ export async function decideAction(form: FormData): Promise<void> {
     [id, verdict],
   );
   revalidatePath("/cases");
+}
+
+// An officer records a site's reply to a photo request (D1): received, with the photo itself (shrunk in the browser
+// and stripped here, as residents' photos are) and what it shows, or not received. Nothing is assumed: a received
+// reply needs the photo, and not received escalates under D7 on the next run. A request is answered once, while it
+// still waits (the engine expires it at the first run after its deadline). Returns an error to show, or null.
+export async function answerPhotoRequest(form: FormData): Promise<string | null> {
+  const parsed = parsePhotoReply(form);
+  if (!parsed.ok) return parsed.error;
+  const { id, reply } = parsed.value;
+  const [request] = await q<{ action: string; phase: string; status: string; replied: boolean }>(
+    `select a.action, a.phase, a.status, exists (select 1 from evidence_replies r where r.action_id = a.id) as replied
+       from case_actions a where a.id = $1`, [id]);
+  const refused = canAnswerPhoto(request);
+  if (refused) return refused;
+  let photo: Jpeg | null = null;
+  if (reply !== "not_received") {
+    const file = form.get("photo");
+    if (!(file instanceof File) || file.size === 0) return "Attach the photo the site sent.";
+    const checked = cleanJpeg(new Uint8Array(await file.arrayBuffer()));
+    if (!checked.ok) return REPORT_ERROR[checked.error];
+    photo = checked.value;
+  }
+  const rows = await q<{ action_id: string }>(
+    `with a as (update case_actions a set status = case when $2 then 'answered' else a.status end
+                 where a.id = $1 and a.action = 'REQUEST_SITE_PHOTO' and a.phase = 'final' and a.status = 'requested'
+                   and not exists (select 1 from evidence_replies r where r.action_id = a.id) returning a.id)
+     insert into evidence_replies (action_id, received, finding, jpeg, width, height, answered_by)
+     select id, $2, $3, $4, $5, $6, 'ward officer' from a returning action_id`,
+    [id, photo !== null, photo ? reply : null, photo ? Buffer.from(photo.bytes) : null, photo?.width ?? null, photo?.height ?? null]);
+  if (!rows.length) return "This request was already answered, or it has expired.";
+  revalidatePath("/cases");
+  return null;
 }
 
 // An officer logs what they found at a site. It links to the site's open case and answers any spot

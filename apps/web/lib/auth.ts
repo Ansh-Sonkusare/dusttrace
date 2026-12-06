@@ -36,3 +36,15 @@ export function checkAuth(path: string, header: string | null, password: string 
   const given = passwordFrom(header);
   return given !== null && sameText(given, password) ? "ok" : "challenge";
 }
+
+// For routes that serve console data themselves (photos, case files): checked again here, not only by proxy.ts.
+export function consoleRefusal(request: Request): Response | null {
+  const auth = checkAuth(new URL(request.url).pathname, request.headers.get("authorization"),
+    process.env.DUSTTRACE_PASSWORD, process.env.NODE_ENV === "production");
+  if (auth === "misconfigured") return new Response("Set DUSTTRACE_PASSWORD to open the ward console.", { status: 503 });
+  if (auth === "challenge") {
+    return new Response("Ward console: enter the password.", {
+      status: 401, headers: { "WWW-Authenticate": 'Basic realm="DustTrace ward console", charset="UTF-8"' } });
+  }
+  return null;
+}

@@ -1,6 +1,6 @@
-// Residents' photos (PRD F2). The page shrinks a photo before upload; the server checks the bytes really
-// are a JPEG and drops every metadata segment (EXIF with its GPS, XMP, IPTC, comments), whatever sent it.
-// Pure, so it's unit-tested.
+// Residents' photos (PRD F2) and photos sites send for a photo request (F12). The page shrinks a photo before
+// upload; the server checks the bytes really are a JPEG and drops every metadata segment (EXIF with its GPS, XMP,
+// IPTC, comments), whatever sent it. Pure apart from `shrink` (browser only), so it's unit-tested.
 
 import type { Parsed } from "./officer";
 
@@ -14,6 +14,24 @@ export function fitWithin(width: number, height: number, side = PHOTO_SIDE): { w
 }
 
 export interface Jpeg { bytes: Uint8Array; width: number; height: number }
+
+// In the browser: redraw the photo at 1280 px on its longest side as a JPEG. A canvas carries no EXIF, so the
+// phone's location tags and camera details never leave the device. Residents' reports and the officer's
+// photo replies both go through it before upload.
+export async function shrink(file: File): Promise<Blob> {
+  const img = await createImageBitmap(file, { imageOrientation: "from-image" });
+  const { width, height } = fitWithin(img.width, img.height);
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  canvas.getContext("2d")!.drawImage(img, 0, 0, width, height);
+  img.close();
+  for (const quality of [0.82, 0.6]) {
+    const blob = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, "image/jpeg", quality));
+    if (blob && blob.size <= PHOTO_MAX_BYTES) return blob;
+  }
+  throw new Error("photo too large");
+}
 
 // APP0 (JFIF) and APP14 (Adobe colour transform) are needed to decode; every other APPn and COM is metadata.
 const isMetadata = (m: number) => (m >= 0xe1 && m <= 0xef && m !== 0xee) || m === 0xfe;
