@@ -629,11 +629,25 @@ def verify_actions(conn, ward_id: str, now: pd.Timestamp) -> dict:
     return counts
 
 
+def cams_helps(conn, ward_id: str) -> bool:
+    """Issue #65: CAMS stays on only while the ward's latest real-data comparison (`backtest --compare-cams`)
+    finds it does not make the back-test worse, by the same rule as the other inputs (`backtest.change`).
+    Sep 7-Oct 7 it cut K-East's 1-24 h error from 10.30 to 9.67 µg/m³; Oct 7-Dec 6 it raised it from 17.42 to
+    18.39. With no real-data comparison yet, it stays on."""
+    ev = conn.execute("""select metrics from backtests where ward_id=%s and kind='cams_feature' and data_mode='live'
+                          order by created_at desc limit 1""", (ward_id,)).fetchone()
+    if not ev or not ev[0] or "with_cams" not in ev[0]:
+        return True
+    return bt.change(ev[0]["without"], {}, ev[0]["with_cams"], {})["on"]
+
+
 def cams_features(conn, ward_id: str, station_ids: list[str]) -> pd.DataFrame | None:
     """CAMS PM10 at the run's stations for the forecast's CAMS features (issue #32), or None when off or
-    missing. On real data (Sep 7-Oct 7, 11 stations) they cut the 1-24 h MAE from 10.30 to 9.67 µg/m³ and
-    raised exceedance F1 from 0.57 to 0.69; 25-48 h was unchanged. DUSTTRACE_CAMS_FEATURES=0 turns them off."""
+    missing: when the ward's latest real-data comparison says CAMS hurts (`cams_helps`), or with
+    DUSTTRACE_CAMS_FEATURES=0."""
     if os.environ.get("DUSTTRACE_CAMS_FEATURES", "1").strip().lower() in ("0", "false", "no", "off"):
+        return None
+    if not cams_helps(conn, ward_id):
         return None
     cm = db.read_frame(conn, """select c.station_id, c.ts, c.pm10 from cams_hourly c
                                  where c.station_id = any(%s) and c.pm10 is not null""", (station_ids,))
@@ -747,6 +761,7 @@ def compare_cams(conn, settings: Settings, days: int = 30) -> dict:
     runs = {name: bt.run(use[["station_id", "ts", "pm10"]], wx, start, end, settings.horizon_hours, 24,
                          settings.exceed_threshold, cams=c) for name, c in (("without", None), ("with_cams", cm))}
     metrics = {k: r.metrics for k, r in runs.items()}
+    change = bt.change(metrics["without"], {}, metrics["with_cams"], {})
     wx_used = wx[(wx["ts"] >= use["ts"].min()) & (wx["ts"] <= end)]
     mode = ("live" if not wx_used["synthetic"].any() else "mixed") if is_real else "synthetic"
     r0 = runs["without"]
@@ -756,9 +771,9 @@ def compare_cams(conn, settings: Settings, days: int = 30) -> dict:
         """insert into backtests (ward_id, kind, data_mode, stations, train_end, test_end, origins, metrics, note)
            values (%s,'cams_feature',%s,%s,%s,%s,%s,%s,%s) returning id""",
         (settings.ward_id, mode, r0.stations, r0.train_end.to_pydatetime(), r0.test_end.to_pydatetime(), r0.origins,
-         json.dumps(metrics), note)).fetchone()
+         json.dumps({**metrics, "change": change}), note)).fetchone()
     conn.commit()
-    return {"id": row[0], "data_mode": mode, "origins": r0.origins, "metrics": metrics}
+    return {"id": row[0], "data_mode": mode, "origins": r0.origins, "metrics": metrics, "change": change}
 
 
 def compare_inputs(conn, settings: Settings, days: int = 60) -> dict:
