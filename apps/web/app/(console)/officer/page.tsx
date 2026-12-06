@@ -3,7 +3,7 @@ import { siteLabel } from "@/lib/sites";
 import TopBar from "@/components/TopBar";
 import NoRun from "@/components/Empty";
 import { logOutcome } from "@/lib/actions";
-import { OUTCOMES, routeOrder } from "@/lib/officer";
+import { OUTCOMES, dueForVisit, routeOrder } from "@/lib/officer";
 import { getLatestRun, getOfficerActions, getRanking, getRecentInspections, getWard } from "@/lib/queries";
 import { ACTION_LABEL, dayHour } from "@/lib/format";
 
@@ -14,7 +14,7 @@ export default async function OfficerPage() {
   if (!ward || !run) return (<><TopBar ward={ward} run={run} /><main className="view"><NoRun /></main></>);
   const [ranking, todo, recent] = await Promise.all([getRanking(run.id), getOfficerActions(), getRecentInspections()]);
   // Visit the sites with something to look at, nearest first from the ward office.
-  const due = ranking.filter((r) => r.score >= 5 || todo.some((t) => t.site_id === r.site_id));
+  const due = dueForVisit(ranking, todo.map((t) => t.site_id));
   const stops = routeOrder({ lat: ward.center_lat, lon: ward.center_lon }, due);
 
   return (
@@ -23,7 +23,7 @@ export default async function OfficerPage() {
       <main className="view officer">
         <div>
           <h1>Today&apos;s visits</h1>
-          <p className="lede">{stops.length} sites in visiting order from the ward office. Log what you find; the next forecast run re-ranks the list and the agent counts confirmed violations.</p>
+          <p className="lede">{stops.length} sites in visiting order from the ward office. A site whose Dust Score is below 40 is always on the list; one at 80 or more gets no routine visit, only one for an open action. Log what you find; the next forecast run re-ranks the list and the agent counts confirmed violations.</p>
         </div>
         {stops.length === 0 && <section className="panel"><div className="pb"><p className="small muted">Nothing needs a visit in this forecast.</p></div></section>}
         <ol className="list">

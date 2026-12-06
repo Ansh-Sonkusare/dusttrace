@@ -65,3 +65,12 @@ export function placeSite(place: { ids: number[]; lat: number; lon: number }, ne
 // Demo sites have one-letter codes worth showing; real sites (osm-…, sat-…) go by their name.
 export const siteLabel = (id: string, name: string) => (id.length <= 3 ? `${id} · ${name}` : name);
 export const mapCode = (id: string) => (id.length <= 3 ? id : "");
+
+// The honesty notice on a site's public page and board: a demo site is always labelled; a real site only when
+// the run's stations were partly or wholly synthetic. Real stations with model-filled hours are labelled at the
+// reading itself.
+export function publicNotice(site: { demo: boolean }, dataMode: string | undefined): string | null {
+  if (site.demo) return "Demo site for the DustTrace prototype. The score uses simulated monitor data and is not an official rating.";
+  if (dataMode === "mixed" || dataMode === "synthetic") return "This run's forecast uses synthetic station data, so the score is not an official rating.";
+  return null;
+}

@@ -455,10 +455,20 @@ def ignored_windows(conn, ward_id: str, now, days: int = 7) -> dict:
 def write_ranking(conn, run_id: int, ranked) -> None:
     with conn.cursor() as cur:
         cur.executemany(
-            """insert into inspection_rank (run_id, site_id, rank, score, components, reasons)
-               values (%s,%s,%s,%s,%s,%s)""",
-            [(run_id, r.site_id, r.rank, r.score, json.dumps(r.components), r.reasons) for r in ranked],
+            """insert into inspection_rank (run_id, site_id, rank, score, components, reasons, dust_score, incentive)
+               values (%s,%s,%s,%s,%s,%s,%s,%s)""",
+            [(run_id, r.site_id, r.rank, r.score, json.dumps(r.components), r.reasons, r.dust_score, r.incentive)
+             for r in ranked],
         )
+
+
+def latest_dust_scores(conn, ward_id: str) -> dict:
+    """Each site's most recently stored Dust Score. A run scores its sites after ranking them, so its
+    ranking reads the scores of earlier runs; before the first scored run there are none."""
+    rows = conn.execute("""select distinct on (d.site_id) d.site_id, d.score from dust_scores d
+                             join sites s on s.id = d.site_id where s.ward_id=%s
+                            order by d.site_id, d.run_id desc""", (ward_id,)).fetchall()
+    return {r[0]: float(r[1]) for r in rows}
 
 
 def pending_requests(conn, site_id: str) -> list[dict]:

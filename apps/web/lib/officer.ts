@@ -22,6 +22,14 @@ export function routeOrder<T extends Point>(start: Point, sites: T[]): T[] {
   return out;
 }
 
+// Today's visits: sites with something to look at. A Dust Score below 40 always earns a visit; one at 80
+// or above drops routine visits, so only an officer action the agent opened brings an officer there.
+export function dueForVisit<T extends { site_id: string; score: number; incentive: "top" | "fewer_visits" | null }>(
+  ranking: T[], openActionSites: string[]): T[] {
+  return ranking.filter((r) => openActionSites.includes(r.site_id) || r.incentive === "top"
+    || (r.incentive !== "fewer_visits" && r.score >= 5));
+}
+
 export const OUTCOMES = {
   violation: "Violation confirmed",
   compliant: "Compliant",

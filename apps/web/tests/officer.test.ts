@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { routeOrder, parseOutcome } from "../lib/officer";
+import { dueForVisit, routeOrder, parseOutcome } from "../lib/officer";
 
 describe("route order", () => {
   it("visits the nearest site first, then the nearest from there", () => {
@@ -14,6 +14,24 @@ describe("route order", () => {
 
   it("handles an empty list", () => {
     expect(routeOrder({ lat: 0, lon: 0 }, [])).toEqual([]);
+  });
+});
+
+describe("today's visits", () => {
+  const row = (site_id: string, score: number, incentive: "top" | "fewer_visits" | null = null) => ({ site_id, score, incentive });
+
+  it("visits sites with 5 or more priority points, or an officer action open", () => {
+    const due = dueForVisit([row("busy", 30), row("quiet", 2), row("asked", 0)], ["asked"]);
+    expect(due.map((r) => r.site_id)).toEqual(["busy", "asked"]);
+  });
+
+  it("always visits a site whose Dust Score is below 40", () => {
+    expect(dueForVisit([row("poor", 0, "top")], []).map((r) => r.site_id)).toEqual(["poor"]);
+  });
+
+  it("drops routine visits to a site at 80 or above unless an officer action is open", () => {
+    expect(dueForVisit([row("good", 30, "fewer_visits")], [])).toEqual([]);
+    expect(dueForVisit([row("good", 30, "fewer_visits")], ["good"]).map((r) => r.site_id)).toEqual(["good"]);
   });
 });
 

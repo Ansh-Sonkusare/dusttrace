@@ -9,6 +9,10 @@ combines that with the other signals:
 Weights are hand-tuned to start (PRD) and can later be learned from inspection outcomes.
 Every ranked site carries its two largest components as plain reasons.
 
+The Dust Score incentives (PRD F8) then set the order: a site whose latest score is below 40 goes to
+the top, and one at 80 or above earns fewer routine visits, so it goes below every site without a good
+score. Within each group the priority points decide. With no score yet, the order is the priority's.
+
 D8 (issue #56) attributes measured exceedances more strictly: a back-trajectory reaches several km, which in
 a polluted week puts every site upwind of some exceedance, so a measured hour counts for a site only when
 the site's own plume added a material share at that station.
@@ -23,6 +27,7 @@ import numpy as np
 import pandas as pd
 
 from . import plume
+from .dust_score import GOOD, POOR
 
 M_PER_DEG_LAT = 111_320.0
 WEIGHTS = {"upwind": 0.35, "trust": 0.25, "reports": 0.15, "unsensored": 0.15, "violations": 0.10}
@@ -49,6 +54,8 @@ class Ranked:
     components: dict = field(default_factory=dict)
     reasons: list[str] = field(default_factory=list)
     upwind_hours: int = 0
+    dust_score: float | None = None  # the site's latest stored Dust Score when this ranking was made
+    incentive: str | None = None     # "top" (below 40) | "fewer_visits" (80 or above)
 
 
 def _xy(lat0: float, lon0: float, lat: float, lon: float) -> tuple[float, float]:
@@ -208,9 +215,22 @@ def _plural(n: int, word: str) -> str:
     return f"{n} {word}{'' if n == 1 else 's'}"
 
 
+def _incentive(score: float | None) -> tuple[str | None, str | None]:
+    if score is None or POOR <= score < GOOD:
+        return None, None
+    said = f"Its latest Dust Score is {round(score, 1):g}/100: "
+    if score < POOR:
+        return "top", said + "below 40 puts it at the top of the list."
+    return "fewer_visits", said + "80 or more earns fewer routine visits, so it goes below the sites without a good score."
+
+
+ORDER = {"top": 0, None: 1, "fewer_visits": 2}
+
+
 def rank(rows: list[dict], weights: dict = WEIGHTS) -> list[Ranked]:
     """`rows`: site_id, name, upwind (0-1), trust (0-100 or None), has_sensor, and optionally reports,
-    violations, upwind_station, upwind_hours. Returns sites in inspection order."""
+    violations, upwind_station, upwind_hours, dust_score (latest stored, or None). Returns sites in
+    inspection order."""
     out = []
     for r in rows:
         trust, has = r.get("trust"), bool(r.get("has_sensor"))
@@ -232,9 +252,12 @@ def rank(rows: list[dict], weights: dict = WEIGHTS) -> list[Ranked]:
         }
         top = [k for k, v in sorted(comp.items(), key=lambda kv: -kv[1]) if v > 0.005][:2]
         reasons = [say[k] for k in top] or ["Nothing points here in this forecast."]
+        ds = r.get("dust_score")
+        incentive, why = _incentive(None if ds is None else float(ds))
         out.append(Ranked(r["site_id"], r.get("name", r["site_id"]), 0, round(100 * sum(comp.values()), 1),
-                          {k: round(100 * v, 1) for k, v in comp.items()}, reasons, int(r.get("upwind_hours") or 0)))
-    out.sort(key=lambda x: (-x.score, x.site_id))
+                          {k: round(100 * v, 1) for k, v in comp.items()}, ([why] if why else []) + reasons,
+                          int(r.get("upwind_hours") or 0), None if ds is None else float(ds), incentive))
+    out.sort(key=lambda x: (ORDER[x.incentive], -x.score, x.site_id))
     for i, x in enumerate(out, 1):
         x.rank = i
     return out

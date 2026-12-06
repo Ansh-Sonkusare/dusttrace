@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { candidateSite, mapCode, parseCandidateVerdict, placeSite, siteLabel, sourceLabel, monitorLabel } from "../lib/sites";
+import { candidateSite, mapCode, parseCandidateVerdict, placeSite, publicNotice, siteLabel, sourceLabel, monitorLabel } from "../lib/sites";
 
 const form = (o: Record<string, string>) => {
   const f = new FormData();
@@ -70,5 +70,27 @@ describe("site labels", () => {
     expect(mapCode("B")).toBe("B");
     expect(mapCode("osm-way-554967617")).toBe("");
     expect(mapCode("sat-12")).toBe("");
+  });
+});
+
+describe("the notice on a site's public page and board", () => {
+  it("calls a demo site a demo, whatever the run's data", () => {
+    for (const mode of ["live", "filled", "mixed", "synthetic", undefined]) {
+      expect(publicNotice({ demo: true }, mode)).toBe(
+        "Demo site for the DustTrace prototype. The score uses simulated monitor data and is not an official rating.");
+    }
+  });
+
+  it("says when a real site's score rests on synthetic station data", () => {
+    for (const mode of ["mixed", "synthetic"]) {
+      expect(publicNotice({ demo: false }, mode)).toBe(
+        "This run's forecast uses synthetic station data, so the score is not an official rating.");
+    }
+  });
+
+  it("never calls a real site a demo when the run used real stations, measured or model-filled", () => {
+    expect(publicNotice({ demo: false }, "live")).toBeNull();
+    expect(publicNotice({ demo: false }, "filled")).toBeNull();
+    expect(publicNotice({ demo: false }, undefined)).toBeNull();
   });
 });

@@ -194,6 +194,51 @@ h1 { font: 600 30px/1.1 var(--f-ui); letter-spacing: -0.025em; margin: 0; }
 .hp { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
 .public footer { text-align: center; padding-top: 8px; }
 .btn.big { min-height: 48px; width: 100%; font-size: 15px; }
+/* Dust Score beside PM10 at the nearest station (never the site's own reading) */
+.score-pm { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.score-pm h2 { font: 600 15px/1.2 var(--f-ui); margin: 0 0 10px; color: var(--text-2); }
+.pm-none { font: 400 20px/1.25 var(--f-ui); margin: 0; }
+@media (max-width: 560px) { .score-pm { grid-template-columns: minmax(0, 1fr); } }
+
+/* Public Dust Score map (/map): one marker per scored site, coloured by band; demo sites get a dashed ring */
+.public.wide { max-width: 1100px; }
+.public .wards { align-self: flex-start; }
+.pub-map { height: 520px; margin: 12px; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); }
+.pub-marker { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; border: 2px solid var(--ink-black); background: var(--text-2); color: var(--ink-black); font: 700 13px/1 var(--f-ui); font-variant-numeric: tabular-nums; }
+.pub-marker.go, .dot.go { background: var(--go); }
+.pub-marker.caution, .dot.caution { background: var(--caution); }
+.pub-marker.avoid, .dot.avoid { background: var(--avoid); }
+.pub-marker.demo { outline: 2px dashed var(--text); outline-offset: 1px; }
+.pub-marker:focus-visible { outline: 2px solid var(--dust); outline-offset: 2px; }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; margin: 0; padding: 0 18px 14px; }
+@media (max-width: 640px) { .pub-map { height: 400px; } }
+
+/* Board view (/s/[id]/board): a screen at the site gate, sized to the screen (1920x1080 first) */
+.board { height: 100vh; padding: 3vh 3vw; display: grid; grid-template-rows: auto auto auto 1fr auto; gap: 2vh; overflow: hidden; }
+.board .pub-head svg { width: min(2.4vw, 4.2vh); height: min(2.4vw, 4.2vh); }
+.board .pub-head b { font: 700 min(2vw, 3.6vh)/1 var(--f-ui); }
+.board .pub-head span { font-size: min(1.4vw, 2.6vh); }
+.board h1 { font: 600 min(4.6vw, 8.2vh)/1.05 var(--f-ui); letter-spacing: -0.035em; margin: 0; }
+.board .banner { font-size: min(1.2vw, 2.2vh); }
+.board-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 2vw; min-height: 0; }
+.board-grid .panel { padding: 3vh 2vw; min-height: 0; }
+.board-grid h2 { font: 600 min(1.9vw, 3.4vh)/1.2 var(--f-ui); margin: 0 0 2vh; color: var(--text-2); }
+.board .score-v { font-size: min(11vw, 20vh); letter-spacing: -0.05em; }
+.board .score-v small { font-size: min(2.2vw, 4vh); }
+.board .pm .muted { font-size: min(1.15vw, 2.1vh); }
+.board p, .board .small, .board .pill { font-size: min(1.35vw, 2.5vh); }
+.board .pm-none { font-size: min(3vw, 5.4vh); }
+.board-qr { display: flex; flex-direction: column; align-items: center; justify-content: center; width: min(26vw, 48vh); }
+.board-qr .qr { width: 100%; border-radius: 14px; overflow: hidden; }
+.board-qr .qr svg { display: block; width: 100%; height: auto; }
+.board-qr p { text-align: center; }
+.board footer { font-size: min(1.1vw, 2vh); }
+@media (max-width: 900px) {
+  .board { height: auto; overflow: visible; }
+  .board-grid { grid-template-columns: minmax(0, 1fr); }
+  .board-qr { width: auto; }
+  .board-qr .qr { max-width: 320px; }
+}
 
 /* Weekly report: print cleanly (browser "Save as PDF") */
 @media print {
