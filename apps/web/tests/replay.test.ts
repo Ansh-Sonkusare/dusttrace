@@ -45,5 +45,6 @@ describe("what the replay says", () => {
     expect(t.measured).toContain("The 24 h mean was already above 100 µg/m³ when the day began.");
     expect(t.forecast).toContain("Its own 24 h mean stayed at or below 100 all day.");
     expect(t.verdict).toBe("Not flagged: no hour reached a 50% chance of going above 100 µg/m³.");
+    expect(replayText(replayDay(19, 140, { forecast_crossed_at: ist(19, 0.5) })).forecast).toContain("Its own 24 h mean was already above 100 as the day began.");
   });
 });

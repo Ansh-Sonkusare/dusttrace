@@ -22,7 +22,9 @@ export const dayLabel = (day: string) => dayShort(`${day}T12:00:00+05:30`);
 export function replayText(d: ReplayDay): { measured: string; forecast: string; verdict: string } {
   const crossed = d.above_at_start ? "The 24 h mean was already above 100 µg/m³ when the day began."
     : d.crossed_at ? `The 24 h mean passed 100 µg/m³ at ${hhmm(d.crossed_at)}.` : "";
-  const own = d.forecast_crossed_at ? `Its own 24 h mean passed 100 at ${hhmm(d.forecast_crossed_at)}.` : "Its own 24 h mean stayed at or below 100 all day.";
+  const own = !d.forecast_crossed_at ? "Its own 24 h mean stayed at or below 100 all day."
+    : d.forecast_crossed_at === d.hours[0]?.ts ? "Its own 24 h mean was already above 100 as the day began."
+    : `Its own 24 h mean passed 100 at ${hhmm(d.forecast_crossed_at)}.`;
   const expected = d.forecast_mean == null ? "" : `expected a mean of ${Math.round(d.forecast_mean)} µg/m³ and `;
   return {
     measured: `The ward's stations measured a mean of ${Math.round(d.measured_mean)} µg/m³ over the day (${d.measured_hours} of 24 hours). ${crossed}`.trim(),
