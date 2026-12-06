@@ -209,3 +209,9 @@ h1 { font: 600 30px/1.1 var(--f-ui); letter-spacing: -0.025em; margin: 0; }
 .wards a { padding: 4px 12px; border-radius: var(--r-pill); color: var(--text-2); font-size: 13px; text-decoration: none; white-space: nowrap; }
 .wards a[aria-current="page"] { background: var(--panel); color: var(--text); font-weight: 600; box-shadow: inset 0 0 0 1px var(--line-2); }
 @media (max-width: 640px) { .wards a { padding: 4px 8px; font-size: 12px; } }
+
+/* Forecast page: the past spike days to replay. The day shown is a white pill with black text, as in the nav. */
+.daypick { display: flex; flex-wrap: wrap; gap: 6px; }
+.daypick a { padding: 4px 11px; border: 1px solid var(--line-2); border-radius: var(--r-pill); color: var(--text-2); font-size: 12.5px; white-space: nowrap; }
+.daypick a:hover { color: var(--text); border-color: var(--text-3); }
+.daypick a[aria-current="page"] { background: var(--text); border-color: var(--text); color: var(--ink-black); font-weight: 600; }

@@ -1,17 +1,19 @@
 import TopBar from "@/components/TopBar";
 import ForecastChart from "@/components/ForecastChart";
+import ReplayChart from "@/components/ReplayChart";
 import NoRun from "@/components/Empty";
 import { getForecastDays, getInputTrial, getLatestBacktest, getLatestRun, getObserved, getStationPeaks, getWard, getWardForecast } from "@/lib/queries";
 import type { BtDay } from "@/lib/queries";
 import { dayHour, dayShort } from "@/lib/format";
 import { inputTrials, persistenceSentence, persistenceWins, stationDays, wardDays, weatherNote } from "@/lib/forecastDays";
+import { dayLabel, pickReplay, replayText } from "@/lib/replay";
 
 export const dynamic = "force-dynamic";
 
 const n = (v: number | null | undefined, d = 1) => (v == null ? "–" : v.toFixed(d));
 
-export default async function ForecastPage() {
-  const [ward, run] = await Promise.all([getWard(), getLatestRun()]);
+export default async function ForecastPage({ searchParams }: { searchParams: Promise<{ day?: string }> }) {
+  const [ward, run, { day: askedDay }] = await Promise.all([getWard(), getLatestRun(), searchParams]);
   if (!ward || !run) return (<><TopBar ward={ward} run={run} /><main className="view"><NoRun /></main></>);
   const [fc, obs, peaks, bt, replay, days, trial] = await Promise.all([getWardForecast(run.id), getObserved(run.issued_at, run.metrics.stations), getStationPeaks(run.id), getLatestBacktest(), getLatestBacktest("outage_replay"), getForecastDays(run.id), getInputTrial()]);
   const m = run.metrics;
@@ -21,6 +23,8 @@ export default async function ForecastPage() {
   const trials = inputTrials(trial?.change ?? {}, m.forecast_inputs, trial?.data_mode);
   const daily = bt?.daily;
   const beaten = bt ? persistenceSentence(persistenceWins(bt.metrics, daily)) : null;
+  const shown = pickReplay(bt?.replays, askedDay);
+  const said = shown && replayText(shown);
   const dayRow = (label: string, d: BtDay | undefined) => d && (
     <tr key={label}><td>{label}</td><td className="tab">{d.exceed_days} of {d.n}</td><td className="tab">{d.hits} / {d.misses} / {d.false_alarms}</td>
       <td className="tab">{n(d.f1_model, 2)} <span className="muted">vs {n(d.f1_persistence, 2)}</span></td><td className="tab">{n(d.brier, 3)}</td></tr>
@@ -100,7 +104,7 @@ export default async function ForecastPage() {
                 </tbody>
               </table>
               <div className="small">
-                {bt.spike_day && (
+                {bt.spike_day && !bt.replays && (
                   <>
                     <p style={{ margin: "0 0 6px" }}><b>Worst day: {dayShort(`${bt.spike_day.day}T12:00:00+05:30`)}</b></p>
                     <p className="muted" style={{ margin: "0 0 12px" }}>
@@ -131,6 +135,46 @@ export default async function ForecastPage() {
               </div>
             )}
             {beaten && <div className="pb"><p className="small" style={{ margin: 0 }}><b>{beaten}</b></p></div>}
+          </section>
+        )}
+        {bt && (
+          <section className="panel" aria-label="Spike-day replay">
+            <div className="ph">
+              <h2>Replay a past spike day</h2>
+              <span className="meta">From the back-test above{bt.data_mode !== "live" && <> · <span className="pill dust">{bt.data_mode === "synthetic" ? "Synthetic" : "Partly synthetic weather"}</span></>}</span>
+            </div>
+            <div className="pb">
+              {!bt.replays ? (
+                <p className="small muted" style={{ margin: 0 }}>This back-test was stored before replays were kept. Run python -m dusttrace backtest to replay its spike days.</p>
+              ) : !shown ? (
+                <p className="small muted" style={{ margin: 0 }}>No day in this back-test had a measured ward mean above 100 µg/m³ with a forecast issued 24 to 48 hours before it.</p>
+              ) : (
+                <>
+                  <nav className="daypick" aria-label="Days measured above 100 µg/m³">
+                    {bt.replays.days.map((d) => (
+                      <a key={d.day} href={`?day=${d.day}`} aria-current={d.day === shown.day ? "page" : undefined}>
+                        {dayLabel(d.day)} <span className="tab">{Math.round(d.measured_mean)}</span>
+                      </a>
+                    ))}
+                  </nav>
+                  <p className="small muted" style={{ margin: "8px 0 14px" }}>
+                    Days in the back-test window when the ward&apos;s stations measured a mean above 100 µg/m³, with that mean. It opens on the worst.
+                    {bt.replays.without_forecast.length > 0 && ` ${bt.replays.without_forecast.map(dayLabel).join(", ")} ${bt.replays.without_forecast.length === 1 ? "was" : "were"} above 100 too, too early in the window for a forecast issued 24 to 48 hours before.`}
+                  </p>
+                  <h3 style={{ margin: "0 0 8px", fontSize: 15 }}>{dayLabel(shown.day)}: measured {Math.round(shown.measured_mean)} µg/m³, forecast {shown.forecast_mean == null ? "–" : Math.round(shown.forecast_mean)}</h3>
+                  <ReplayChart day={shown} />
+                  <div className="small" style={{ marginTop: 12 }}>
+                    <p style={{ margin: "0 0 6px" }}><b>{said!.verdict}</b></p>
+                    <p style={{ margin: "0 0 6px" }}>{said!.forecast}</p>
+                    <p style={{ margin: "0 0 6px" }}>{said!.measured}</p>
+                    <p className="muted" style={{ margin: 0 }}>
+                      Only a forecast issued before the day began counts: the latest one 24 to 48 hours before it, which saw station readings up to its issue time and nothing after,
+                      from a model trained on the months before the window. {bt.note}
+                    </p>
+                  </div>
+                </>
+              )}
+            </div>
           </section>
         )}
         <section className="panel">

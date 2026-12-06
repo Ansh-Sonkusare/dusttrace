@@ -1,6 +1,7 @@
 "use client";
 
 import { mapCode } from "@/lib/sites";
+import { stationShort } from "@/lib/mapHours";
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as maplibregl from "maplibre-gl";
 import type { GeoJSONSource, Map as MLMap } from "maplibre-gl";
@@ -13,12 +14,25 @@ export interface MapHour {
   wind: { speed: number; dir: number; blh: number } | null;
   plumes: { site_id: string; geometry: GeoJSON.Polygon; max_conc: number }[];
   status: Record<string, Status>;
+  // Each station's back-trajectory this hour (the first 24, which the inspection ranking reads), the sites they pass
+  // when a spike is likely, and the ward's chance of PM10 above 100; null past the ranking's hours.
+  paths: { station_id: string; geometry: GeoJSON.LineString; counted: boolean }[];
+  upwind: string[];
+  p: number | null;
 }
 
 if (typeof window !== "undefined") maplibregl.setWorkerUrl("/maplibre/maplibre-gl-worker.mjs");
 
 const STATUS_COLOR: Record<Status, string> = { go: "#6CC59A", caution: "#E0A245", avoid: "#EB6E5B" };
 const COMPASS = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"];
+
+function pathNote(h: MapHour): string {
+  if (h.p == null) return "Air paths cover the first 24 hours, the ones the inspection ranking reads.";
+  const chance = `${Math.round(h.p * 100)}% chance of PM10 above 100 µg/m³ this hour`;
+  return h.paths.some((p) => p.counted)
+    ? `${chance}, so it counts: a ringed site is upwind of the station whose line passes it, as on Inspect today.`
+    : `Only a ${chance}, under the 40% the ranking counts, so no site is ringed.`;
+}
 
 export default function DustMap({ center, sites, receptors, stations, nodes, hours, boundary }: {
   nodes: MapNode[];
@@ -55,6 +69,10 @@ export default function DustMap({ center, sites, receptors, stations, nodes, hou
       m.addSource("plumes", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
       m.addLayer({ id: "plume-fill", type: "fill", source: "plumes", paint: { "fill-color": "#E0A245", "fill-opacity": ["interpolate", ["linear"], ["get", "max_conc"], 50, 0.18, 500, 0.4] } });
       m.addLayer({ id: "plume-line", type: "line", source: "plumes", paint: { "line-color": "#E0A245", "line-width": 1, "line-opacity": 0.6 } });
+      // Where the air reaching each station came from over the last 3 hours: station teal, faint in hours that don't count.
+      m.addSource("paths", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+      m.addLayer({ id: "paths", type: "line", source: "paths", layout: { "line-cap": "round", "line-join": "round" },
+        paint: { "line-color": "#86BDB9", "line-width": 2, "line-dasharray": [2, 1.5], "line-opacity": ["case", ["get", "counted"], 0.9, 0.35] } });
 
       m.addSource("receptors", {
         type: "geojson",
@@ -67,9 +85,10 @@ export default function DustMap({ center, sites, receptors, stations, nodes, hou
 
       m.addSource("stations", {
         type: "geojson",
-        data: { type: "FeatureCollection", features: stations.map((s) => ({ type: "Feature", properties: { name: s.name }, geometry: { type: "Point", coordinates: [s.lon, s.lat] } })) },
+        data: { type: "FeatureCollection", features: stations.map((s) => ({ type: "Feature", properties: { name: stationShort(s.name) }, geometry: { type: "Point", coordinates: [s.lon, s.lat] } })) },
       });
       m.addLayer({ id: "stations", type: "circle", source: "stations", paint: { "circle-radius": 6, "circle-color": "#86BDB9", "circle-stroke-color": "#0B0B0C", "circle-stroke-width": 2 } });
+      m.addLayer({ id: "station-labels", type: "symbol", source: "stations", layout: { "text-field": ["get", "name"], "text-size": 11, "text-offset": [0, 1.1], "text-anchor": "top", "text-optional": true, "text-font": ["Noto Sans Regular"] }, paint: { "text-color": "#86BDB9", "text-halo-color": "#0B0B0C", "text-halo-width": 1.5 } });
       m.addSource("nodes", {
         type: "geojson",
         data: { type: "FeatureCollection", features: nodes.map((n) => ({ type: "Feature", properties: { name: n.name, status: n.status }, geometry: { type: "Point", coordinates: [n.lon, n.lat] } })) },
@@ -77,6 +96,7 @@ export default function DustMap({ center, sites, receptors, stations, nodes, hou
       m.addLayer({ id: "nodes", type: "circle", source: "nodes", paint: { "circle-radius": 5, "circle-color": "#0B0B0C", "circle-stroke-width": 2, "circle-stroke-color": ["match", ["get", "status"], "live", "#86BDB9", "#6F6F75"] } });
 
       m.addSource("sites", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+      m.addLayer({ id: "site-upwind", type: "circle", source: "sites", filter: ["get", "upwind"], paint: { "circle-radius": 16, "circle-opacity": 0, "circle-stroke-color": "#F2F2F2", "circle-stroke-width": 2 } });
       m.addLayer({ id: "sites", type: "circle", source: "sites", paint: { "circle-radius": 11, "circle-color": ["get", "color"], "circle-stroke-color": "#0B0B0C", "circle-stroke-width": 3 } });
       m.addLayer({ id: "site-labels", type: "symbol", source: "sites", layout: { "text-field": ["get", "code"], "text-size": 12, "text-font": ["Noto Sans Bold"], "text-allow-overlap": true }, paint: { "text-color": "#0B0B0C" } });
       setReady(true);
@@ -93,11 +113,15 @@ export default function DustMap({ center, sites, receptors, stations, nodes, hou
       type: "FeatureCollection",
       features: h.plumes.map((p) => ({ type: "Feature", properties: { site_id: p.site_id, max_conc: p.max_conc }, geometry: p.geometry })),
     });
+    (m.getSource("paths") as GeoJSONSource).setData({
+      type: "FeatureCollection",
+      features: h.paths.map((p) => ({ type: "Feature", properties: { station_id: p.station_id, counted: p.counted }, geometry: p.geometry })),
+    });
     (m.getSource("sites") as GeoJSONSource).setData({
       type: "FeatureCollection",
       features: sites.map((s) => ({
         type: "Feature",
-        properties: { id: s.id, code: mapCode(s.id), color: STATUS_COLOR[h.status[s.id] ?? "go"] },
+        properties: { id: s.id, code: mapCode(s.id), color: STATUS_COLOR[h.status[s.id] ?? "go"], upwind: h.upwind.includes(s.id) },
         geometry: { type: "Point", coordinates: [s.lon, s.lat] },
       })),
     });
@@ -138,7 +162,10 @@ export default function DustMap({ center, sites, receptors, stations, nodes, hou
         <span><i className="dot" style={{ background: "#86BDB9" }} /> Station</span>
         {nodes.length > 0 && <span><i className="dot" style={{ background: "#0B0B0C", boxShadow: "inset 0 0 0 2px #86BDB9" }} /> DustTrace Node</span>}
         <span><i className="dot" style={{ background: "#E0A245", opacity: 0.4 }} /> Plume above 25 µg/m³ added</span>
+        <span><i style={{ display: "inline-block", width: 18, borderTop: "2px dashed #86BDB9", verticalAlign: 3, marginRight: 6 }} />Air reaching a station, last 3 h</span>
+        <span><i className="dot" style={{ background: "transparent", boxShadow: "inset 0 0 0 2px #F2F2F2" }} /> Site the air passed</span>
       </div>
+      <p className="small muted" style={{ margin: 0, padding: "0 18px 16px" }}>{pathNote(h)}</p>
     </div>
   );
 }

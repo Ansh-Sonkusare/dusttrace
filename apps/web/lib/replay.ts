@@ -1,0 +1,34 @@
+// Spike-day replay (F3 evidence, issue #71): a day the ward measured above 100 µg/m³, against the forecast issued
+// 24 to 48 h before it began. The engine stores the days with each back-test (backtests.replays). Pure, so it's unit-tested.
+
+import { dayShort, hhmm } from "./format";
+
+export interface ReplayHour { ts: string; measured: number | null; pm10: number | null; lo: number | null; hi: number | null; p: number | null }
+export interface ReplayDay {
+  day: string; starts_at: string; issued_at: string; lead_hours: number; measured_mean: number; measured_hours: number;
+  crossed_at: string | null; above_at_start: boolean; forecast_mean: number | null; p_exceed_max: number | null; flagged: boolean;
+  forecast_crossed_at: string | null; hours: ReplayHour[];
+}
+export interface Replays { days: ReplayDay[]; without_forecast: string[] }
+
+// The day asked for (?day=YYYY-MM-DD) when it was replayed, else the worst measured.
+export function pickReplay(r: Replays | null | undefined, day?: string): ReplayDay | null {
+  if (!r?.days.length) return null;
+  return r.days.find((d) => d.day === day) ?? r.days.reduce((a, b) => (b.measured_mean > a.measured_mean ? b : a));
+}
+
+export const dayLabel = (day: string) => dayShort(`${day}T12:00:00+05:30`);
+
+export function replayText(d: ReplayDay): { measured: string; forecast: string; verdict: string } {
+  const crossed = d.above_at_start ? "The 24 h mean was already above 100 µg/m³ when the day began."
+    : d.crossed_at ? `The 24 h mean passed 100 µg/m³ at ${hhmm(d.crossed_at)}.` : "";
+  const own = d.forecast_crossed_at ? `Its own 24 h mean passed 100 at ${hhmm(d.forecast_crossed_at)}.` : "Its own 24 h mean stayed at or below 100 all day.";
+  const expected = d.forecast_mean == null ? "" : `expected a mean of ${Math.round(d.forecast_mean)} µg/m³ and `;
+  return {
+    measured: `The ward's stations measured a mean of ${Math.round(d.measured_mean)} µg/m³ over the day (${d.measured_hours} of 24 hours). ${crossed}`.trim(),
+    forecast: `The forecast issued ${dayShort(d.issued_at)}, ${hhmm(d.issued_at)} IST, ${d.lead_hours} hours before the day began, `
+      + `${expected}up to a ${Math.round((d.p_exceed_max ?? 0) * 100)}% chance of an hour above 100. ${own}`,
+    verdict: d.flagged ? "Flagged: at least one hour had a 50% chance or more of going above 100 µg/m³."
+      : "Not flagged: no hour reached a 50% chance of going above 100 µg/m³.",
+  };
+}
