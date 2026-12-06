@@ -2,7 +2,9 @@ import Link from "next/link";
 import { siteLabel } from "@/lib/sites";
 import TopBar from "@/components/TopBar";
 import NoRun from "@/components/Empty";
+import PhotoReply from "@/components/PhotoReply";
 import { decideAction } from "@/lib/actions";
+import { fixTable, type FixCell } from "@/lib/cases";
 import { getLatestRun, getOpenCases, getVerifications, getWard, type CaseAction } from "@/lib/queries";
 import { ACTION_LABEL, CAUSE_LABEL, caseId, dayHour, ROUTE_LABEL, STATE_LABEL, STATUS_WORD } from "@/lib/format";
 
@@ -10,6 +12,23 @@ export const dynamic = "force-dynamic";
 
 const VERDICT = { drop: ["go", "Dropped"], no_drop: ["caution", "No drop"], insufficient: ["", "Not enough data"] } as const;
 const TONE: Record<string, string> = { proposed: "dust", approved: "go", declined: "", expired: "avoid", requested: "caution" };
+const FINDING = { problem: "shows a dust problem", in_order: "shows the site in order" } as const;
+const pct = (v: number) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v)}%`;
+
+// The site's reply to a photo request (D1): the officer answers it here; nothing is assumed either way.
+function Reply({ a }: { a: CaseAction }) {
+  const r = a.reply;
+  if (!r) return a.status === "requested" ? <PhotoReply id={a.id} /> : null;
+  if (!r.received) return <p>Marked not received {dayHour(r.answered_at)}. The next run escalates it under D7; nothing is assumed.</p>;
+  return (
+    <div className="report-body" style={{ marginTop: 8 }}>
+      <a href={`/api/site-photos/${a.id}`} target="_blank" rel="noreferrer">
+        <img src={`/api/site-photos/${a.id}`} width={r.width ?? undefined} height={r.height ?? undefined} alt={`Photo the site sent for request ${a.id}`} className="thumb" />
+      </a>
+      <p>Received {dayHour(r.answered_at)}: the officer found it {FINDING[r.finding!]}. {r.finding === "problem" ? "It counts as a line of evidence from the next run." : "Enforcement that rests on one signal stays held back."}</p>
+    </div>
+  );
+}
 
 function ActionRow({ a }: { a: CaseAction }) {
   return (
@@ -22,6 +41,7 @@ function ActionRow({ a }: { a: CaseAction }) {
           <span className={`pill ${TONE[a.status] ?? ""}`} style={{ marginLeft: "auto" }}>{STATUS_WORD[a.status] ?? a.status}</span>
         </div>
         <p>{a.reason}{a.deadline && a.status === "requested" ? ` Reply by ${dayHour(a.deadline)}.` : ""}</p>
+        {a.action === "REQUEST_SITE_PHOTO" && <Reply a={a} />}
         {a.status === "proposed" && (
           <form action={decideAction} className="decide">
             <input type="hidden" name="id" value={a.id} />
@@ -34,10 +54,17 @@ function ActionRow({ a }: { a: CaseAction }) {
   );
 }
 
+function Fix({ c }: { c: FixCell }) {
+  const extra = `${c.sent} sent${c.unmeasured ? `, ${c.unmeasured} without enough readings` : ""}`;
+  if (c.mean === null) return <td className="muted" title={extra}>Not enough checks{c.sent ? <span className="small"> ({extra})</span> : null}</td>;
+  return <td className="tab" title={extra}>{pct(c.mean)} <span className="small muted">{c.n} {c.n === 1 ? "check" : "checks"}</span></td>;
+}
+
 export default async function CasesPage() {
   const [ward, run] = await Promise.all([getWard(), getLatestRun()]);
   if (!ward || !run) return (<><TopBar ward={ward} run={run} /><main className="view"><NoRun /></main></>);
   const [cases, checks] = await Promise.all([getOpenCases(), getVerifications()]);
+  const fixes = fixTable(checks.fixes);
 
   return (
     <>
@@ -54,7 +81,7 @@ export default async function CasesPage() {
             <section key={c.id} className="panel">
               <div className="ph">
                 <h2><Link href={`/sites/${c.site_id}`}>{siteLabel(c.site_id, c.site_name)}</Link></h2>
-                <span className="meta">{caseId(c.id)} · opened {dayHour(c.opened_at)} · <span className="pill">{STATE_LABEL[c.state] ?? c.state}</span></span>
+                <span className="meta">{caseId(c.id, c.ward_id)} · opened {dayHour(c.opened_at)} · <span className="pill">{STATE_LABEL[c.state] ?? c.state}</span> · <a href={`/api/cases/${c.id}`} download>Case file (JSON)</a></span>
               </div>
               <div className="pb grid-case">
                 <div>
@@ -70,39 +97,54 @@ export default async function CasesPage() {
                   <p style={{ margin: "0 0 6px" }}><b>What changed</b></p>
                   <p className="muted" style={{ margin: "0 0 12px" }}>{c.what_changed}</p>
                   <p style={{ margin: "0 0 6px" }}><b>Next</b></p>
-                  <p className="muted" style={{ margin: 0 }}>{c.stop_reason}</p>
+                  <p className="muted" style={{ margin: "0 0 12px" }}>{c.stop_reason}</p>
+                  <p style={{ margin: "0 0 6px" }}><b>History</b></p>
+                  <ol className="muted" style={{ margin: 0, paddingLeft: 18 }}>{c.history.map((h, i) => <li key={i}>{STATE_LABEL[h.state] ?? h.state}, <span className="tab">{dayHour(h.at)}</span></li>)}</ol>
                 </div>
               </div>
             </section>
           );
         })}
         <section className="panel">
-          <div className="ph"><h2>Did the fixes work?</h2><span className="meta">PM10 at the nearest real station downwind, against earlier days with the same wind</span></div>
+          <div className="ph"><h2>Did the fixes work?</h2><span className="meta">PM10 at the nearest real station or node downwind, against earlier days with the same wind</span></div>
           <div className="pb">
             {checks.recent.length === 0 ? (
-              <p className="small muted" style={{ margin: 0 }}>No action has been checked yet. Six hours after an action, the agent compares PM10 downwind of the site with the same hours on earlier days with the same wind; a drop of 10% or more closes the case.</p>
+              <p className="small muted" style={{ marginTop: 0 }}>No action has been checked yet. Six hours after an action, the agent compares PM10 downwind of the site with the same hours on earlier days with the same wind; a drop of 10% or more closes the case.</p>
             ) : (
+              <table className="tbl">
+                <thead><tr><th>Site</th><th>Action</th><th>From</th><th>PM10 then</th><th>Comparable days</th><th>Result</th></tr></thead>
+                <tbody>
+                  {checks.recent.map((v) => (
+                    <tr key={v.id} title={v.note ?? undefined}>
+                      <td>{siteLabel(v.site_id, v.site_name)}</td>
+                      <td>{ACTION_LABEL[v.action] ?? v.action}</td>
+                      <td>{dayHour(v.window_start)}</td>
+                      <td className="tab">{v.during !== null ? `${Math.round(v.during)} µg/m³` : "–"}</td>
+                      <td className="tab">{v.baseline !== null ? `${Math.round(v.baseline)} µg/m³ (${v.days} days)` : "–"}</td>
+                      <td><span className={`pill ${VERDICT[v.verdict][0]}`}>{VERDICT[v.verdict][1]}{v.change_pct !== null ? ` ${v.change_pct > 0 ? "+" : ""}${Math.round(v.change_pct)}%` : ""}</span></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            {fixes.rows.length > 0 && (
               <>
-                <table className="tbl">
-                  <thead><tr><th>Site</th><th>Action</th><th>From</th><th>PM10 then</th><th>Comparable days</th><th>Result</th></tr></thead>
-                  <tbody>
-                    {checks.recent.map((v) => (
-                      <tr key={v.id} title={v.note ?? undefined}>
-                        <td>{siteLabel(v.site_id, v.site_name)}</td>
-                        <td>{ACTION_LABEL[v.action] ?? v.action}</td>
-                        <td>{dayHour(v.window_start)}</td>
-                        <td className="tab">{v.during !== null ? `${Math.round(v.during)} µg/m³` : "–"}</td>
-                        <td className="tab">{v.baseline !== null ? `${Math.round(v.baseline)} µg/m³ (${v.days} days)` : "–"}</td>
-                        <td><span className={`pill ${VERDICT[v.verdict][0]}`}>{VERDICT[v.verdict][1]}{v.change_pct !== null ? ` ${v.change_pct > 0 ? "+" : ""}${Math.round(v.change_pct)}%` : ""}</span></td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-                {checks.memory.length > 0 && (
-                  <p className="small muted" style={{ marginBottom: 0 }}>
-                    Average change so far: {checks.memory.map((m) => `${ACTION_LABEL[m.action] ?? m.action} ${m.mean_change_pct > 0 ? "+" : ""}${m.mean_change_pct}% (${m.n} checked)`).join(" · ")}.
-                  </p>
-                )}
+                <p className="small" style={{ margin: "16px 0 6px" }}><b>Which fix works for which cause</b></p>
+                <div style={{ overflowX: "auto" }}>
+                  <table className="tbl">
+                    <thead><tr><th>Fix</th><th>All causes</th>{fixes.causes.map((k) => <th key={k}>Top cause: {CAUSE_LABEL[k] ?? "not known"}</th>)}</tr></thead>
+                    <tbody>
+                      {fixes.rows.map((r) => (
+                        <tr key={r.action}>
+                          <td>{ACTION_LABEL[r.action] ?? r.action}</td>
+                          <Fix c={r.all} />
+                          {fixes.causes.map((k) => <Fix key={k} c={r.byCause[k]} />)}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <p className="small muted" style={{ marginBottom: 0 }}>Average change in PM10 after each fix the agent sent, by the top cause its case held when the fix was checked (or holds now, if not yet checked), over the checks that reached a verdict. A check without enough readings is left out of the average; a cell with no verdict yet says not enough checks.</p>
               </>
             )}
           </div>

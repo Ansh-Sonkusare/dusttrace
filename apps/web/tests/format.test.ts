@@ -12,3 +12,11 @@ describe("a span of hours", () => {
     expect(spanText(ist(24, 19.5), ist(25, 6.5))).toBe("Tue 19:30–Wed 07:30");
   });
 });
+
+describe("case ids", () => {
+  it("carry the ward's letters, as in the PRD's DT-KE-0142", async () => {
+    const { caseId } = await import("../lib/format");
+    expect(caseId(142, "K-East")).toBe("DT-KE-0142");
+    expect(caseId(7, "P-North")).toBe("DT-PN-0007");
+  });
+});

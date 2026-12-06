@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkAuth, isPublicPath } from "../lib/auth";
+import { checkAuth, consoleRefusal, isPublicPath } from "../lib/auth";
 
 const basic = (user: string, pass: string) => `Basic ${Buffer.from(`${user}:${pass}`).toString("base64")}`;
 
@@ -38,5 +38,15 @@ describe("console password", () => {
 
   it("stays open in development when no password is set", () => {
     expect(checkAuth("/cases", null, undefined, false)).toBe("ok");
+  });
+
+  it("keeps sites' photos and case files behind the password, checked by the route too", () => {
+    process.env.DUSTTRACE_PASSWORD = "s3cret";
+    for (const p of ["/api/site-photos/12", "/api/cases/142"]) {
+      expect(isPublicPath(p)).toBe(false);
+      expect(consoleRefusal(new Request(`http://localhost${p}`))?.status).toBe(401);
+      expect(consoleRefusal(new Request(`http://localhost${p}`, { headers: { authorization: basic("x", "s3cret") } }))).toBeNull();
+    }
+    delete process.env.DUSTTRACE_PASSWORD;
   });
 });
