@@ -539,6 +539,17 @@ def write_candidates(conn, ward_id: str, before: str, after: str, cands: list[di
     return len(cands)
 
 
+def write_discovery_run(conn, ward_id: str, before: str, after: str, reference: str, score: dict) -> None:
+    """How a Sentinel-2 discovery run scored (discover.evaluate) and against what."""
+    conn.execute(
+        """insert into discovery_runs (ward_id, scene_before, scene_after, reference, candidates, near_osm, near_confirmed,
+           rejected, unchecked, osm_sites, osm_found, precision, recall)
+           values (%(ward)s, %(before)s, %(after)s, %(reference)s, %(candidates)s, %(near_osm)s, %(near_confirmed)s,
+                   %(rejected)s, %(unchecked)s, %(osm_sites)s, %(osm_found)s, %(precision)s, %(recall)s)""",
+        {"ward": ward_id, "before": before, "after": after, "reference": reference, **score})
+    conn.commit()
+
+
 def write_cams(conn, df: pd.DataFrame) -> int:
     """CAMS model values at station positions; refreshed on every ingest (the forecast part changes)."""
     df = df.dropna(subset=["pm10"]) if not df.empty else df

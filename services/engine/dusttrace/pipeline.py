@@ -827,21 +827,37 @@ def backtest(conn, settings: Settings, days: int = 60) -> dict:
 
 def discover_sites(conn, settings: Settings, months_back: int = 12) -> dict:
     """Sentinel-2 change over the ward (F2): the clearest dry-season scene this year against the same
-    months a year earlier. Stores the candidates; matched ones count as a signal for the agent."""
+    months a year earlier. Stores the candidates (matched ones count as a signal for the agent) and how the
+    candidates inside the ward score against the reference: OSM construction areas and officers' verdicts."""
     from . import discover
 
     seed = load_seed(settings.ward_id)
-    sites = [{"id": r.id, "lat": float(r.lat), "lon": float(r.lon)} for r in
-             db.read_frame(conn, "select id, lat, lon from sites where ward_id=%s", (settings.ward_id,)).itertuples()]
+    ward = seed["ward"]
+    rows = db.read_frame(conn, "select id, lat, lon, source, demo, active from sites where ward_id=%s", (settings.ward_id,))
+    sites = [{"id": r.id, "lat": float(r.lat), "lon": float(r.lon)} for r in rows.itertuples()]
+    real = [{"id": r.id, "lat": float(r.lat), "lon": float(r.lon), "source": r.source} for r in rows.itertuples()
+            if r.active and not r.demo and geo.in_ward(float(r.lat), float(r.lon), ward)]
+    osm = [s for s in real if s["source"] == "osm"]
+    confirmed = [s for s in real if s["source"] in ("satellite", "citizen")]
+    rejected = [{"lat": float(r.lat), "lon": float(r.lon)} for r in db.read_frame(
+        conn, "select lat, lon from site_candidates where ward_id=%s and status='rejected'", (settings.ward_id,)).itertuples()]
     now = pd.Timestamp.now(tz="UTC")
     year = now.year if now.month >= 6 else now.year - 1  # the latest finished dry season (Jan-May)
     after = (f"{year}-01-01T00:00:00Z", f"{year}-05-31T00:00:00Z")
     before = (f"{year - months_back // 12}-01-01T00:00:00Z", f"{year - months_back // 12}-05-31T00:00:00Z") \
         if months_back >= 12 else after
-    res = discover.discover(seed["ward"]["bbox"], sites, after, before)
+    res = discover.discover(ward["bbox"], sites, after, before)
+    inside = [c for c in res["candidates"] if geo.in_ward(c["lat"], c["lon"], ward)]
+    score = discover.evaluate(inside, osm, confirmed, rejected)
+    reference = (f"{len(osm)} construction areas mapped in OpenStreetMap inside the ward (the osm-sites pull: Overpass, "
+                 f"or the ohsome snapshot when it is down), {len(confirmed)} sites officers confirmed from satellite "
+                 f"candidates or residents' reports, and {len(rejected)} candidates officers rejected. A candidate within "
+                 f"300 m of a mapped area or a confirmed site counts as found.")
     n = db.write_candidates(conn, settings.ward_id, res["before"], res["after"], res["candidates"])
+    db.write_discovery_run(conn, settings.ward_id, res["before"], res["after"], reference, score)
     return {"before": res["before"], "after": res["after"], "candidates": n,
-            "matched": sorted({c["site_id"] for c in res["candidates"] if c["site_id"]})}
+            "matched": sorted({c["site_id"] for c in res["candidates"] if c["site_id"]}), "score": score,
+            "reference": reference}
 
 
 def replay_outage(conn, settings: Settings, days: int = 30, outage_h: int = 96) -> dict:

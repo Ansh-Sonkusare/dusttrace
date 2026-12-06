@@ -456,6 +456,46 @@ def test_satellite_candidates_are_stored_and_reach_the_agent(conn, settings):
     assert ("REGISTER_UNSENSORED_SITE", "D6") in acts and ("REQUEST_SPOT_CHECK", "D1") not in acts
 
 
+SCORE = "select candidates, near_osm, near_confirmed, rejected, unchecked, osm_sites, osm_found, precision, recall, reference " \
+        "from discovery_runs where ward_id='K-East' order by id desc limit 1"
+
+
+def test_a_discovery_run_stores_its_precision_and_recall_against_a_named_reference(conn, settings, monkeypatch):
+    from dusttrace import discover
+    db.upsert_sites(conn, [{"id": "osm-way-1", "name": "Mapped works", "activity": "excavation", "lat": 19.1150, "lon": 72.8622,
+                            "area_m2": 30000, "source": "osm"},
+                           {"id": "osm-way-2", "name": "Mapped tower", "activity": "structure", "lat": 19.1350, "lon": 72.8880,
+                            "area_m2": 20000, "source": "osm"}], "K-East")
+    conn.commit()
+    found = [{"lat": 19.1151, "lon": 72.8623, "area_m2": 9000},   # on a mapped area
+             {"lat": 19.1100, "lon": 72.8800, "area_m2": 8000},   # nobody has looked yet
+             {"lat": 19.0950, "lon": 72.8600, "area_m2": 7000},
+             {"lat": 19.1172, "lon": 72.8563, "area_m2": 6000},   # on demo site A: a demo position is no reference
+             {"lat": 19.1300, "lon": 72.8400, "area_m2": 5000}]   # outside the ward's boundary
+    monkeypatch.setattr(discover, "discover", lambda bbox, sites, after, before: {
+        "after": "S2B_43QBV_20260210_0_L2A", "before": "S2A_43QBV_20250205_0_L2A", "candidates": discover.match(found, sites)})
+
+    pipeline.discover_sites(conn, settings)
+    row = one(conn, SCORE)
+    assert row[:7] == (4, 1, 0, 0, 3, 2, 1) and row[7] == pytest.approx(0.25) and row[8] == pytest.approx(0.5)
+    assert "OpenStreetMap" in row[9] and "officer" in row[9]
+
+    # An officer confirms one candidate (it becomes a site) and rejects another; the next run counts both verdicts.
+    a, b = (one(conn, "select id from site_candidates where abs(lat - %s) < 1e-6", (lat,))[0] for lat in (19.1100, 19.0950))
+    conn.execute("""insert into sites (id, name, activity, lat, lon, ward_id, area_m2, sensor_status, demo, source)
+                    values (%s, 'Found from satellite', 'excavation', 19.11, 72.88, 'K-East', 8000, 'not_connected', false,
+                            'satellite')""", (f"sat-{a}",))
+    conn.execute("update site_candidates set status='confirmed', site_id=%s where id=%s", (f"sat-{a}", a))
+    conn.execute("update site_candidates set status='rejected' where id=%s", (b,))
+    conn.commit()
+    pipeline.discover_sites(conn, settings)
+    second = one(conn, SCORE)
+    assert second[:7] == (4, 1, 1, 1, 1, 2, 1) and second[7] == pytest.approx(0.5) and second[8] == pytest.approx(0.5)
+    pipeline.discover_sites(conn, settings)
+    assert one(conn, SCORE) == second  # the same scenes and verdicts give the same numbers
+    assert one(conn, "select count(*) from discovery_runs")[0] == 3
+
+
 def _real_with_cams(conn, stale_hours, days=70):
     """A real station whose feed stopped `stale_hours` ago, with CAMS (reading 40% low) up to now."""
     db.upsert_station(conn, {"id": "openaq-7", "name": "Real seven", "source": "openaq", "lat": 19.11, "lon": 72.86}, "K-East")
