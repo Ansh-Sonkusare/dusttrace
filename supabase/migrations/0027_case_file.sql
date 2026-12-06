@@ -58,8 +58,10 @@ create or replace function dt_ist(t timestamptz) returns text language sql stabl
 $$;
 
 -- One case in the PRD's shape (PRD F12, "Example case file"), with every action's rule, route and status, the photo
--- replies, each fix check, and the state history. Null when there is no such case.
-create or replace function case_file(p_case bigint) returns jsonb language sql stable as $$
+-- replies, each fix check, and the state history, keys in the PRD's order (json keeps it). Null when there is
+-- no such case.
+drop function if exists case_file(bigint);  -- its return type may change; nothing depends on it
+create or replace function case_file(p_case bigint) returns json language sql stable as $$
   with c as (
     select c.*, s.name as site_name, s.demo,
            'DT-' || upper(left(split_part(s.ward_id, '-', 1), 1) || left(split_part(s.ward_id, '-', 2), 1)) || '-'
@@ -67,7 +69,7 @@ create or replace function case_file(p_case bigint) returns jsonb language sql s
       from cases c join sites s on s.id = c.site_id where c.id = p_case),
   checks as (
     select v.case_id, v.action_id, v.checked_at, v.id,
-           jsonb_strip_nulls(jsonb_build_object(
+           json_strip_nulls(json_build_object(
              'action', v.action, 'cause', v.cause,
              'window', to_char(v.window_start at time zone 'Asia/Kolkata', 'Dy DD Mon HH24:MI') || '–'
                        || to_char(v.window_end at time zone 'Asia/Kolkata', 'HH24:MI') || ' IST',
@@ -79,41 +81,41 @@ create or replace function case_file(p_case bigint) returns jsonb language sql s
       from verifications v left join stations st on st.id = v.station_id left join nodes n on n.id = v.node_id
      where v.case_id = p_case),
   acts as (
-    select a.phase, a.id, jsonb_strip_nulls(jsonb_build_object(
+    select a.phase, a.id, json_strip_nulls(json_build_object(
              'action', a.action, 'route', a.route, 'rule', a.rule, 'reason', a.reason, 'type', a.type, 'status', a.status,
              'at', dt_ist(a.at), 'deadline', dt_ist(a.deadline), 'decided_by', a.decided_by,
              'decided_at', dt_ist(a.decided_at), 'created_at', dt_ist(a.created_at),
-             'reply', (select jsonb_build_object('received', r.received, 'finding', r.finding, 'answered_by', r.answered_by,
+             'reply', (select json_build_object('received', r.received, 'finding', r.finding, 'answered_by', r.answered_by,
                                                  'answered_at', dt_ist(r.answered_at),
                                                  'photo', case when r.received then '/api/site-photos/' || a.id end)
                          from evidence_replies r where r.action_id = a.id),
              'check', (select k.doc from checks k where k.action_id = a.id))) as doc
       from case_actions a where a.case_id = p_case)
-  select jsonb_build_object(
+  select json_build_object(
     'case_id', c.code,
-    'trigger', jsonb_build_object(
+    'trigger', json_build_object(
       'type', c.triggers[1],
       'as_of', dt_ist(coalesce(c.as_of, c.updated_at)),
       'detail', coalesce(c.trigger_detail ->> c.triggers[1], 'Not recorded: this decision was taken before trigger details were kept.')),
-    'triggers', coalesce((select jsonb_agg(jsonb_build_object('type', t, 'detail', c.trigger_detail ->> t) order by o)
-                            from unnest(c.triggers) with ordinality u(t, o)), '[]'::jsonb),
     'site', case when c.demo and length(c.site_id) <= 3 then 'Site ' || c.site_id || ', ' || c.site_name else c.site_name end,
-    'site_id', c.site_id,
-    'demo_site', c.demo,
-    'signals', to_jsonb(c.signals),
-    'cause_hypotheses', coalesce((select jsonb_agg(jsonb_build_object('cause', h->>0, 'p', (h->>1)::numeric) order by o)
-                                    from jsonb_array_elements(c.hypotheses) with ordinality e(h, o)), '[]'::jsonb),
-    'next_best_actions', jsonb_build_object(
-      'initial', coalesce((select jsonb_agg(doc order by id) from acts where phase = 'initial'), '[]'::jsonb),
-      'final', coalesce((select jsonb_agg(doc order by id) from acts where phase = 'final'), '[]'::jsonb),
+    'cause_hypotheses', coalesce((select json_agg(json_build_object('cause', h->>0, 'p', (h->>1)::numeric) order by o)
+                                    from jsonb_array_elements(c.hypotheses) with ordinality e(h, o)), '[]'::json),
+    'next_best_actions', json_build_object(
+      'initial', coalesce((select json_agg(doc order by id) from acts where phase = 'initial'), '[]'::json),
+      'final', coalesce((select json_agg(doc order by id) from acts where phase = 'final'), '[]'::json),
       'what_changed', c.what_changed),
     'verification', (select doc from checks order by checked_at desc, id desc limit 1),
+    'stop_reason', c.stop_reason,
     'state', c.state,
-    'state_history', coalesce((select jsonb_agg(jsonb_strip_nulls(jsonb_build_object('state', s.state, 'at', dt_ist(s.at),
+    'state_history', coalesce((select json_agg(json_strip_nulls(json_build_object('state', s.state, 'at', dt_ist(s.at),
                                                                                        'reason', s.reason)) order by s.at, s.id)
-                                 from case_states s where s.case_id = c.id), '[]'::jsonb),
+                                 from case_states s where s.case_id = c.id), '[]'::json),
+    'triggers', coalesce((select json_agg(json_build_object('type', t, 'detail', c.trigger_detail ->> t) order by o)
+                            from unnest(c.triggers) with ordinality u(t, o)), '[]'::json),
+    'signals', to_json(c.signals),
+    'site_id', c.site_id,
+    'demo_site', c.demo,
     'opened_at', dt_ist(c.opened_at),
-    'closed_at', dt_ist(c.closed_at),
-    'stop_reason', c.stop_reason)
+    'closed_at', dt_ist(c.closed_at))
   from c
 $$;

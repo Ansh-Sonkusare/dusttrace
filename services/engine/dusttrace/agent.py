@@ -246,8 +246,11 @@ def details(c: SiteContext, triggers: list[str], overdue_why: str) -> dict[str, 
     """What each trigger saw, in words, as of `c.now`."""
     out = {}
     if "forecast_spike" in triggers:
-        p = f"up to {c.spike_p:.2f}" if c.spike_p is not None else "at least 0.60"
-        out["forecast_spike"] = f"P(PM10 > 100) {p} in {_span(c.spike_hours)}; the plume reaches {', '.join(c.spike_receptors[:2])}"
+        n = len(c.spike_hours)
+        top = f", up to {c.spike_p:.2f}" if c.spike_p is not None else ""
+        out["forecast_spike"] = (f"P(PM10 > 100) of 0.60 or more in {n} working {'hour' if n == 1 else 'hours'} between "
+                                 f"{_span(c.spike_hours).replace('–', ' and ')}{top}; the plume reaches "
+                                 f"{', '.join(c.spike_receptors[:2])}")
     if "receptor_downwind" in triggers:
         names = sorted({n for _, n in c.sensitive_avoid})
         out["receptor_downwind"] = (f"{', '.join(names[:3])} downwind in an Avoid window from "

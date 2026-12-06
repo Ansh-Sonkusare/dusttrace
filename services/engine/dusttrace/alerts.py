@@ -49,8 +49,10 @@ def derive(states: list[SiteState], nodes: list[dict] = ()) -> list[Alert]:
     out: list[Alert] = []
     for n in nodes:
         if n["pm10"] > NODE_ALERT_PM10:  # measured at the place itself, whichever site it came from
+            node = f" ({n['name']})" if n["name"] != n["place"] else ""
             out.append(Alert("node", None, None,
-                             f"{n['place']}: PM10 {round(n['pm10'])} µg/m³ at its DustTrace Node in the hour from {_ist(n['ts'])} IST",
+                             f"{n['place']}: PM10 {round(n['pm10'])} µg/m³ at its DustTrace Node{node} in the hour from "
+                             f"{_ist(n['ts'])} IST",
                              f"Tell the {n['host_kind']} to close windows and run purifiers until the node reads "
                              f"{round(NODE_ALERT_PM10)} µg/m³ or less.", node_id=n["node_id"]))
     for s in states:

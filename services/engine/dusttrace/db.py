@@ -119,14 +119,15 @@ def hot_node_sites(conn, ward_id: str, now, hours: int = 6, threshold: float = 1
 def school_node_hours(conn, ward_id: str, now) -> list[dict]:
     """Each active DustTrace Node at a school or hospital with its latest hour of PM10, when that hour is the current
     or the previous one (a node silent for longer says nothing about now). The place is its receptor, else the node."""
-    rows = conn.execute("""select distinct on (n.id) n.id, coalesce(r.name, n.name), n.host_kind, h.ts, h.pm10
+    rows = conn.execute("""select distinct on (n.id) n.id, n.name, coalesce(r.name, n.name), n.host_kind, h.ts, h.pm10
                              from nodes n join node_hourly h on h.node_id = n.id
                              left join receptors r on r.id = n.receptor_id
                             where n.ward_id=%s and n.active and n.host_kind in ('school', 'hospital')
                               and h.ts <= %s and h.ts >= %s
                             order by n.id, h.ts desc""",
                         (ward_id, now.to_pydatetime(), (now - pd.Timedelta(hours=1)).to_pydatetime())).fetchall()
-    return [{"node_id": r[0], "place": r[1], "host_kind": r[2], "ts": pd.Timestamp(r[3]), "pm10": float(r[4])} for r in rows]
+    return [{"node_id": r[0], "name": r[1], "place": r[2], "host_kind": r[3], "ts": pd.Timestamp(r[4]), "pm10": float(r[5])}
+            for r in rows]
 
 
 def upsert_station(conn, s: dict, ward_id: str) -> None:
