@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { parsePhotoReply } from "./cases";
+import { canAnswerPhoto, parsePhotoReply } from "./cases";
 import { q } from "./db";
 import { parseOutcome } from "./officer";
 import { cleanJpeg, type Jpeg } from "./photo";
@@ -32,6 +32,11 @@ export async function answerPhotoRequest(form: FormData): Promise<string | null>
   const parsed = parsePhotoReply(form);
   if (!parsed.ok) return parsed.error;
   const { id, reply } = parsed.value;
+  const [request] = await q<{ action: string; phase: string; status: string; replied: boolean }>(
+    `select a.action, a.phase, a.status, exists (select 1 from evidence_replies r where r.action_id = a.id) as replied
+       from case_actions a where a.id = $1`, [id]);
+  const refused = canAnswerPhoto(request);
+  if (refused) return refused;
   let photo: Jpeg | null = null;
   if (reply !== "not_received") {
     const file = form.get("photo");
@@ -42,7 +47,7 @@ export async function answerPhotoRequest(form: FormData): Promise<string | null>
   }
   const rows = await q<{ action_id: string }>(
     `with a as (update case_actions a set status = case when $2 then 'answered' else a.status end
-                 where a.id = $1 and a.action = 'REQUEST_SITE_PHOTO' and a.status = 'requested'
+                 where a.id = $1 and a.action = 'REQUEST_SITE_PHOTO' and a.phase = 'final' and a.status = 'requested'
                    and not exists (select 1 from evidence_replies r where r.action_id = a.id) returning a.id)
      insert into evidence_replies (action_id, received, finding, jpeg, width, height, answered_by)
      select id, $2, $3, $4, $5, $6, 'ward officer' from a returning action_id`,

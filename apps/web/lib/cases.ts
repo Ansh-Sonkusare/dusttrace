@@ -17,6 +17,14 @@ export function parsePhotoReply(form: FormData): Parsed<{ id: number; reply: Pho
   return { ok: true, value: { id, reply: reply as PhotoReply } };
 }
 
+// A reply answers only a photo request the agent made in its final actions that is still waiting, and only once.
+// Returns why not, or null.
+export function canAnswerPhoto(a: { action: string; phase: string; status: string; replied: boolean } | undefined): string | null {
+  if (!a || a.action !== "REQUEST_SITE_PHOTO" || a.phase !== "final") return "That is not a photo request.";
+  if (a.status !== "requested" || a.replied) return "This request was already answered, or it has expired.";
+  return null;
+}
+
 // The dust-cutting actions the agent checks (engine: pipeline.VERIFY_ACTIONS), in the playbook's order.
 export const FIX_ACTIONS = ["ISSUE_SAFE_WORK_WINDOW", "SCHEDULE_MIST", "PRE_WET_SITE", "TRIGGER_MIST_NOW", "PAUSE_DUSTY_TASK",
   "ORDER_COVER_DEBRIS", "ORDER_WHEEL_WASH"];

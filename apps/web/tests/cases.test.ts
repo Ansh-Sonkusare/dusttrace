@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fixTable, parsePhotoReply } from "../lib/cases";
+import { canAnswerPhoto, fixTable, parsePhotoReply } from "../lib/cases";
 
 const form = (o: Record<string, string>) => {
   const f = new FormData();
@@ -19,6 +19,20 @@ describe("answering a photo request", () => {
     expect(parsePhotoReply(form({ id: "4.2", reply: "problem" })).ok).toBe(false);
     expect(parsePhotoReply(form({ id: "1; drop table cases", reply: "problem" })).ok).toBe(false);
     expect(parsePhotoReply(form({ reply: "problem" })).ok).toBe(false);
+  });
+});
+
+describe("which request a photo reply may answer", () => {
+  const waiting = { action: "REQUEST_SITE_PHOTO", phase: "final", status: "requested", replied: false };
+
+  it("answers only a final-phase photo request that is still waiting, once", () => {
+    expect(canAnswerPhoto(waiting)).toBeNull();
+    expect(canAnswerPhoto(undefined)).not.toBeNull();
+    expect(canAnswerPhoto({ ...waiting, phase: "initial" })).not.toBeNull();     // what the agent first planned
+    expect(canAnswerPhoto({ ...waiting, action: "REQUEST_SPOT_CHECK" })).not.toBeNull();
+    expect(canAnswerPhoto({ ...waiting, action: "ISSUE_NOTICE", status: "proposed" })).not.toBeNull();
+    expect(canAnswerPhoto({ ...waiting, status: "expired" })).not.toBeNull();
+    expect(canAnswerPhoto({ ...waiting, replied: true })).not.toBeNull();
   });
 });
 
