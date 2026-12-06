@@ -51,7 +51,7 @@ Writing rules: sentence case everywhere. No all-caps eyebrows, no labels stacked
 
 - Card radius 18 px, inner items 14 px, small 10 px, pills and buttons fully round.
 - Active nav item is a white pill with black text.
-- App shell: 220 px left rail (logo, nav, team footer), 50 px top bar (ward, issued time, data-mode pill), content padding 22–24 px, 16 px gaps.
+- App shell: 220 px left rail (logo, nav, team footer), 50 px top bar (ward, issued time, data-mode pill), content padding 22–24 px, 16 px gaps. Under 760 px the rail becomes a scrolling row, and the top bar wraps and scrolls away with the page.
 - Overview grid: main column + 380 px side column; collapses to one column under 1100 px.
 - Stat tiles: big light numeral left, two-line description right.
 - Focus: 2 px amber outline, 2 px offset.
@@ -69,12 +69,14 @@ Writing rules: sentence case everywhere. No all-caps eyebrows, no labels stacked
 | `.pill` | Status or mode chip; tinted fill + coloured border |
 | `.meter` | Priority score as segments, one per component; upwind is the one amber segment, the rest are greys, with a key below |
 | `.wards` | Ward switcher in the top bar: a pill-shaped segmented control; the current ward is bold on the panel colour, the other is grey text. Never amber, never a status colour |
-| `@media print` | Weekly report prints on white: rail, top bar and banner hidden, panels kept whole |
+| `@media print` | Weekly report and the officer's daily list print on white: rail, top bar, banner and `.no-print` hidden, panels and stops kept whole |
 | `.meter.split` | Data check: where the run's station hours came from. Measured is light grey `#C9C9CE`, filled from CAMS is amber `--dust-mark`, synthetic is dark grey `#4A4A50`; key below with percentages |
 | Public site page (`/s/[id]`) | No console rail; one 640 px column, phone first. Big light score numeral, band pill (Good go, Fair caution, Poor avoid), grey part bars, demo banner, 44 px report choices |
 | `ReportForm` (`/s/[id]`, `/report-dust`) | Kind choices, note, a file picker styled as a round button (44 px), and "Share my location" with the accuracy the phone gave. The photo is redrawn at 1280 px on its longest side as a JPEG before upload. Errors show in the dust banner. `/report-dust` uses the public page layout |
 | Resident reports (`/resident-reports`) | Console list: photo thumbnail (`.thumb`, 168 × 126 px, 10 px corners, cropped to fill), kind, time in IST, note, place, Verify and Reject buttons. The item bar stays grey: a report waiting for a check is not a status |
 | `TrustPill` | Sensor trust score and band: Trusted (go), Check (caution), Untrusted (avoid); "No sensor" plain |
+| Officer app (`/officer`) | Phone first. `.sync` line on top: "N waiting to send" in bold, a plain line after it; it turns into the dust banner while offline and sticks to the top of the screen on phones. `StopMap` (MapLibre, lighter than `DustMap`): white 28 px numbered discs (`.stop-pin`, black numerals) in visiting order, grey once logged today; the start is a small square ring; the route a white line at 55%; the ward boundary dashed as in `DustMap`. With no basemap (no signal) the map falls back to the panel colour and keeps outline, route and numbers. Each stop card repeats its number in a white disc (`.stop-no`), "Take a photo" as a round button (44 px, the file input hidden inside it) with a 96 × 72 px preview, a note, and four outcome buttons in a 2 × 2 grid (52 px, 12 px corners, neutral: an outcome is not a status); one tap logs it |
+| Officer's daily list (`/officer/print`) | One `.visit` block per stop: number, name, "(demo site, approximate position)" where it applies, rank, points and position, the top two reasons, open asks, outcome tick boxes (`.box`), a time blank and two ruled lines for the note. Prints to A4 (`@page officer-list`, 12 mm margins) on white |
 
 ## Charts
 

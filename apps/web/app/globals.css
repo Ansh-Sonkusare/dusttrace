@@ -131,6 +131,7 @@ h1 { font: 600 30px/1.1 var(--f-ui); letter-spacing: -0.025em; margin: 0; }
   .rail .grow, .rail .foot, .mark div { display: none; }
   .stats { grid-template-columns: minmax(0, 1fr); }
   .view { padding: 16px; }
+  .top { position: static; flex-wrap: wrap; gap: 8px 12px; padding: 10px 16px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 
@@ -171,6 +172,30 @@ h1 { font: 600 30px/1.1 var(--f-ui); letter-spacing: -0.025em; margin: 0; }
 .outcome input[type="file"] { font: 14px var(--f-ui); color: var(--text-2); max-width: 100%; }
 .outcome input[type="file"]::file-selector-button { min-height: 44px; margin-right: 10px; padding: 8px 14px; border: 1px solid var(--line-2); border-radius: var(--r-pill); background: rgba(255, 255, 255, 0.04); color: var(--text); font: 600 13px var(--f-ui); cursor: pointer; }
 .btn:disabled { opacity: 0.6; cursor: progress; }
+/* The outbox line: how many outcomes wait on the phone; the dust banner while offline */
+.sync { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; padding: 10px 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); font-size: 13.5px; color: var(--text-2); }
+.sync b { color: var(--text); }
+.sync.banner { border-color: var(--dust); background: var(--dust-tint); }
+/* Map of the day's stops: white numbered discs in visiting order, grey once logged; the start is a small square */
+.stop-map { height: 380px; margin: 12px 12px 0; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); background: var(--sunk); }
+.map-key { margin: 0; padding: 8px 18px 14px; }
+.stop-pin, .stop-no { display: inline-grid; place-items: center; border-radius: 50%; background: var(--text); color: var(--ink-black); font-weight: 700; }
+.stop-pin { width: 28px; height: 28px; font-size: 13px; border: 2px solid var(--ink-black); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5); }
+.stop-pin.done { background: var(--text-3); }
+.start-pin { width: 14px; height: 14px; border-radius: 3px; background: var(--ink-black); border: 2px solid var(--text-2); }
+.stop-no { min-width: 26px; height: 26px; margin-right: 4px; font-size: 13px; vertical-align: 1px; }
+.outcomes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.outcomes .btn { min-height: 52px; border-radius: 12px; font-size: 14px; }
+.outcomes .btn:active { border-color: var(--dust); background: var(--dust-tint); }
+.stop .ph { flex-wrap: wrap; }
+.photo-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; margin-bottom: 12px; }
+.photo-row .thumb { width: 96px; height: 72px; }
+.photo-btn { position: relative; display: inline-flex; align-items: center; min-height: 44px; }
+.photo-btn input { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
+.photo-btn:focus-within { outline: 2px solid var(--dust); outline-offset: 2px; }
+.logged { margin: 10px 0 0; color: var(--text); }
+.scroll-x { overflow-x: auto; }
+@media (max-width: 760px) { .stop-map { height: 300px; } .sync { position: sticky; top: 8px; z-index: 5; } }
 
 /* Resident reports in the console: the photo beside what was seen, when and where */
 .report-body { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 14px; align-items: start; }
@@ -202,6 +227,28 @@ h1 { font: 600 30px/1.1 var(--f-ui); letter-spacing: -0.025em; margin: 0; }
   body { background: #fff; color: #000; }
   .panel { break-inside: avoid; background: #fff; border-color: #ccc; }
   .muted, .meta, .lede { color: #444 !important; }
+}
+
+/* Officer's daily list (/officer/print): one block per stop, prints to A4 for the ward office */
+.visits { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.visit { border: 1px solid var(--line); border-radius: 14px; padding: 12px 16px; background: var(--glass), var(--panel); break-inside: avoid; }
+.visit .hd { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; font-size: 15px; }
+.visit .hd .meta { margin-left: auto; font-size: 12.5px; color: var(--text-3); }
+.visit .why { margin: 6px 0 0; padding-left: 18px; font-size: 13px; color: var(--text-2); }
+.visit p.why { padding-left: 0; }
+.visit .found { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 10px; font-size: 13px; }
+.box { display: inline-block; width: 12px; height: 12px; border: 1.5px solid currentColor; border-radius: 2px; vertical-align: -1px; }
+.visit .write { margin-top: 10px; font-size: 12.5px; color: var(--text-3); }
+.visit .write span { display: block; height: 24px; border-bottom: 1px solid var(--line-2); }
+.sign { margin: 4px 0 0; font-size: 13px; color: var(--text-2); }
+@media print {
+  @page officer-list { size: A4; margin: 12mm; }
+  .sheet { page: officer-list; padding: 0; gap: 8px; }
+  .sheet h1 { font-size: 22px; }
+  .no-print { display: none !important; }
+  .visit { background: #fff; border-color: #bbb; padding: 8px 12px; }
+  .visit .why, .visit .write, .sign { color: #222 !important; }
+  .visit .write span { border-color: #999; }
 }
 
 /* Ward switcher in the top bar */
