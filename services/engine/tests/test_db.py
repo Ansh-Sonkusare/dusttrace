@@ -390,15 +390,21 @@ def test_upwind_sites_use_real_sites_only(conn, settings):
     assert t[0] == pytest.approx(3.0) and t[180] == 0  # 3 ha about 530 m north of the station
 
 
-def test_backtest_uses_only_real_stations_when_there_are_some(conn, settings):
+def test_backtest_uses_only_real_stations_and_replays_their_days_above_100(conn, settings):
     pipeline.ingest(conn, settings, mode="synthetic", days=90)
     db.upsert_station(conn, {"id": "openaq-9", "name": "Real", "source": "openaq", "lat": 19.11, "lon": 72.86}, "K-East")
     ts = pd.date_range(end=pipeline.now_hour(), periods=24 * 80, freq="h", tz="UTC")
-    wave = 80 + 30 * np.sin(np.arange(len(ts)) / 24 * 2 * np.pi)
+    wave = 110 + 30 * np.sin(np.arange(len(ts)) / 24 * 2 * np.pi)  # every day's mean is 110
     db.write_readings(conn, pd.DataFrame({"station_id": "openaq-9", "ts": ts, "pm10": wave, "pm25": None}), synthetic=False)
     out = pipeline.backtest(conn, settings, days=10)
     assert out["stations"] == ["openaq-9"]
     assert out["data_mode"] == "mixed"  # real readings, synthetic weather
+    replays = one(conn, "select replays from backtests where id=%s", (out["id"],))[0]
+    # 9 whole IST days in the window; the first began 18.5 h into it, before any forecast was 24 h old
+    assert len(replays["days"]) == 8 and len(replays["without_forecast"]) == 1
+    for d in replays["days"]:
+        assert pd.Timestamp(d["issued_at"]) <= pd.Timestamp(d["starts_at"]) - pd.Timedelta(hours=24)
+        assert len(d["hours"]) == 24 and d["measured_mean"] == pytest.approx(110, abs=1)
 
 
 def test_run_records_when_real_station_data_stops(conn, settings):

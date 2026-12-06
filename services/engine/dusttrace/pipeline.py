@@ -807,13 +807,18 @@ def backtest(conn, settings: Settings, days: int = 60) -> dict:
     on = [label for k, label in (("cams", "CAMS"), ("festival", "festival calendar"), ("upwind_sites", "upwind sites")) if used[k]]
     note = f"{res.note} Inputs as in runs: {', '.join(on) if on else 'station history and weather only'}."
     row = conn.execute(
-        """insert into backtests (ward_id, data_mode, stations, train_end, test_end, origins, metrics, spike_day, daily, note)
-           values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
+        """insert into backtests (ward_id, data_mode, stations, train_end, test_end, origins, metrics, spike_day, daily, replays,
+                                  note)
+           values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
         (settings.ward_id, mode, res.stations, res.train_end.to_pydatetime(), res.test_end.to_pydatetime(), res.origins,
-         json.dumps(res.metrics), json.dumps(res.spike_day) if res.spike_day else None, json.dumps(res.daily), note)).fetchone()
+         json.dumps(res.metrics), json.dumps(res.spike_day) if res.spike_day else None, json.dumps(res.daily),
+         json.dumps(res.replays), note)).fetchone()
     conn.commit()
     return {"id": row[0], "data_mode": mode, "stations": res.stations, "origins": res.origins, "inputs": used,
-            "metrics": res.metrics, "daily": res.daily, "spike_day": res.spike_day}
+            "metrics": res.metrics, "daily": res.daily, "spike_day": res.spike_day,
+            "replayed": [{k: d[k] for k in ("day", "measured_mean", "issued_at", "forecast_mean", "p_exceed_max", "flagged")}
+                         for d in res.replays["days"]],
+            "without_forecast": res.replays["without_forecast"]}
 
 
 def discover_sites(conn, settings: Settings, months_back: int = 12) -> dict:

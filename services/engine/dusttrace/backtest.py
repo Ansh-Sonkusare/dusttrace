@@ -35,6 +35,7 @@ class Result:
     metrics: dict
     spike_day: dict | None
     daily: dict = None
+    replays: dict = None
     note: str = "Weather at the target hour is observed weather, i.e. a perfect weather forecast."
 
 
@@ -152,7 +153,8 @@ def run(readings: pd.DataFrame, wx: pd.DataFrame, start: pd.Timestamp, end: pd.T
     df = pd.DataFrame(rows)
     ddf = pd.DataFrame(drows).dropna(subset=["actual", "persist"]) if drows else pd.DataFrame()
     return Result(start, end, len(issued), sorted(model.station_codes), metrics(df, threshold) if len(df) else {},
-                  _spike_day(actual, issued, start, end, horizon), daily_metrics(ddf, threshold) if len(ddf) else {})
+                  _spike_day(actual, issued, start, end, horizon), daily_metrics(ddf, threshold) if len(ddf) else {},
+                  replay_days(actual, issued, start, end, threshold))
 
 
 def _spike_day(actual: pd.Series, issued: dict, start, end, horizon) -> dict | None:
@@ -180,6 +182,49 @@ def _spike_day(actual: pd.Series, issued: dict, start, end, horizon) -> dict | N
         "p_exceed_max": round(float(hours["p_exceed"].max()), 3),
         "flagged": bool(hours["p_exceed"].max() >= 0.5),
     }
+
+
+def replay_days(actual: pd.Series, issued: dict, start: pd.Timestamp, end: pd.Timestamp,
+                threshold: float = 100.0) -> dict:
+    """Each IST day inside the test window whose measured ward mean (18+ hours) was above `threshold`, against the
+    forecast issued 24 to 48 h before the day began, the latest such: a day-2 call, and nothing issued later counts.
+    `actual` is the measured ward mean per hour; `issued` maps each origin to its ward forecast (pm10, pm10_lo,
+    pm10_hi, p_exceed by hour). Days with no such forecast, or one covering under 18 of their hours, are listed apart.
+
+    `crossed_at` is the first hour of the day when the measured 24 h mean (the hour and the 23 before) was above
+    `threshold`; `above_at_start` says it already was an hour before the day began. `forecast_crossed_at` is the same
+    for the forecast's own 24 h mean, from its hours alone (all after it was issued)."""
+    means = _means_24(actual)
+    a = actual[(actual.index >= start) & (actual.index < end)]
+    r = lambda v, d=1: None if pd.isna(v) else round(float(v), d)
+    days, without = [], []
+    for day, g in a.groupby((a.index + IST).date):
+        begins = pd.Timestamp(day).tz_localize("UTC") - IST
+        if begins < start or begins + pd.Timedelta(hours=24) > end or len(g) < forecast.MIN_HOURS or g.mean() <= threshold:
+            continue
+        hours = pd.date_range(begins.ceil("h"), begins + pd.Timedelta(hours=24), freq="h", tz="UTC", inclusive="left")
+        t0 = max((t for t in issued if begins - pd.Timedelta(hours=48) <= t <= begins - pd.Timedelta(hours=24)), default=None)
+        fc = issued[t0].reindex(hours) if t0 is not None else None
+        if fc is None or fc["pm10"].notna().sum() < forecast.MIN_HOURS:
+            without.append(str(day))
+            continue
+        m = means.reindex(hours)
+        above = m[m > threshold]
+        fmean = _means_24(issued[t0]["pm10"]).reindex(hours)
+        f_above = fmean[fmean > threshold]
+        days.append({
+            "day": str(day), "starts_at": begins.isoformat(), "issued_at": t0.isoformat(),
+            "lead_hours": round((begins - t0) / pd.Timedelta(hours=1), 1),
+            "measured_mean": r(g.mean()), "measured_hours": int(len(g)),
+            "crossed_at": above.index[0].isoformat() if len(above) else None,
+            "above_at_start": bool(means.get(hours[0] - pd.Timedelta(hours=1), np.nan) > threshold),
+            "forecast_mean": r(fc["pm10"].mean()), "p_exceed_max": r(fc["p_exceed"].max(), 3),
+            "flagged": bool(fc["p_exceed"].max() >= 0.5),
+            "forecast_crossed_at": f_above.index[0].isoformat() if len(f_above) else None,
+            "hours": [{"ts": ts.isoformat(), "measured": r(actual.get(ts, np.nan)), "pm10": r(f.pm10), "lo": r(f.pm10_lo),
+                       "hi": r(f.pm10_hi), "p": r(f.p_exceed, 3)} for ts, f in fc.iterrows()],
+        })
+    return {"days": days, "without_forecast": without}
 
 
 def outage_replay(readings: pd.DataFrame, cams_df: pd.DataFrame, wx: pd.DataFrame, start: pd.Timestamp,
