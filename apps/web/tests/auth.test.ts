@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkAuth, isPublicPath } from "../lib/auth";
+import { checkAuth, isPublicPath, refusal } from "../lib/auth";
 
 const basic = (user: string, pass: string) => `Basic ${Buffer.from(`${user}:${pass}`).toString("base64")}`;
 
@@ -31,6 +31,15 @@ describe("console password", () => {
     }
   });
 
+  it("keeps officers' outcomes and their photos behind the password, but not the offline helper script", () => {
+    for (const p of ["/api/inspections", "/api/inspection-photos/12", "/officer", "/officer/print"]) {
+      expect(isPublicPath(p)).toBe(false);
+      expect(checkAuth(p, null, "s3cret", true)).toBe("challenge");
+    }
+    expect(isPublicPath("/officer-sw.js")).toBe(true);
+    expect(isPublicPath("/officer-sw.js.map")).toBe(false);
+  });
+
   it("refuses to run unprotected in production", () => {
     expect(checkAuth("/cases", null, undefined, true)).toBe("misconfigured");
     expect(checkAuth("/s/A", null, undefined, true)).toBe("ok");
@@ -38,5 +47,13 @@ describe("console password", () => {
 
   it("stays open in development when no password is set", () => {
     expect(checkAuth("/cases", null, undefined, false)).toBe("ok");
+  });
+
+  it("answers a route that checks the password itself the way the proxy does", () => {
+    expect(refusal("ok")).toBeNull();
+    const asked = refusal("challenge")!;
+    expect(asked.status).toBe(401);
+    expect(asked.headers.get("WWW-Authenticate")).toContain("Basic");
+    expect(refusal("misconfigured")!.status).toBe(503);
   });
 });

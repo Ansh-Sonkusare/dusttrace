@@ -1,9 +1,11 @@
 // Console password (HTTP Basic). Ward data is sensitive, so the console sits behind DUSTTRACE_PASSWORD.
 // Resident pages (/s/… and /report-dust for places with no site), site-manager plans (/plan/…, which carry
 // their own signed token) and the public report endpoint and the read-only public API (/api/public/v1/…)
-// stay open. Residents' photos (/api/photos/…) may show people, so they stay behind the password.
+// stay open. Residents' photos (/api/photos/…) may show people, so they stay behind the password, as do officers'
+// inspection photos. The officer app's offline script (/officer-sw.js) holds no ward data; it is open so the phone
+// can always fetch it.
 
-const PUBLIC = [/^\/s\//, /^\/report-dust$/, /^\/plan\//, /^\/api\/report$/, /^\/api\/public\/v1\//, /^\/api\/node$/, /^\/_next\//, /^\/maplibre\//, /^\/favicon\.ico$/];
+const PUBLIC = [/^\/s\//, /^\/report-dust$/, /^\/plan\//, /^\/api\/report$/, /^\/api\/public\/v1\//, /^\/api\/node$/, /^\/_next\//, /^\/maplibre\//, /^\/favicon\.ico$/, /^\/officer-sw\.js$/];
 
 export type AuthResult = "ok" | "challenge" | "misconfigured";
 
@@ -34,4 +36,14 @@ export function checkAuth(path: string, header: string | null, password: string 
   if (!password) return production ? "misconfigured" : "ok";
   const given = passwordFrom(header);
   return given !== null && sameText(given, password) ? "ok" : "challenge";
+}
+
+// A route that checks the password itself, behind proxy.ts (photos, officers' outcomes): what to answer, or null to go on.
+export function refusal(result: AuthResult): Response | null {
+  if (result === "misconfigured") return new Response("Set DUSTTRACE_PASSWORD to open the ward console.", { status: 503 });
+  if (result === "challenge") {
+    return new Response("Ward console: enter the password.", {
+      status: 401, headers: { "WWW-Authenticate": 'Basic realm="DustTrace ward console", charset="UTF-8"' } });
+  }
+  return null;
 }
