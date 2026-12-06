@@ -400,7 +400,7 @@ def decide(c: SiteContext) -> Decision | None:
             one = ((" and ".join(basis) + ", which only place the site upwind") if len(basis) > 1
                    else (basis[0] if basis else "none"))
             rules = ", ".join(sorted({a.rule for a in blocked}))
-            if ask[0] == "REQUEST_SITE_PHOTO" and c.site_photo:  # asked and answered: the photo shows nothing more
+            if ask[0] == "REQUEST_SITE_PHOTO" and c.site_photo == "in_order":  # asked and answered: nothing more to ask
                 notes.append(f"The photo the site sent shows it in order, as the officer read it, so under D1 the {rules} "
                              f"enforcement stays held back ({one}) and nothing more is asked.")
             else:
