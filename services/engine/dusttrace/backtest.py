@@ -190,6 +190,7 @@ def replay_days(actual: pd.Series, issued: dict, start: pd.Timestamp, end: pd.Ti
     forecast issued 24 to 48 h before the day began, the latest such: a day-2 call, and nothing issued later counts.
     `actual` is the measured ward mean per hour; `issued` maps each origin to its ward forecast (pm10, pm10_lo,
     pm10_hi, p_exceed by hour). Days with no such forecast, or one covering under 18 of their hours, are listed apart.
+    `quiet` counts the days at or below `threshold` that had one, and on how many it flagged a spike all the same.
 
     `crossed_at` is the first hour of the day when the measured 24 h mean (the hour and the 23 before) was above
     `threshold`; `above_at_start` says it was above from the day's first hour and the hour before. `forecast_crossed_at` is the same
@@ -197,15 +198,20 @@ def replay_days(actual: pd.Series, issued: dict, start: pd.Timestamp, end: pd.Ti
     means = _means_24(actual)
     a = actual[(actual.index >= start) & (actual.index < end)]
     r = lambda v, d=1: None if pd.isna(v) else round(float(v), d)
-    days, without = [], []
+    days, without, quiet = [], [], {"days": 0, "flagged": 0}
     for day, g in a.groupby((a.index + IST).date):
         begins = pd.Timestamp(day).tz_localize("UTC") - IST
-        if begins < start or begins + pd.Timedelta(hours=24) > end or len(g) < forecast.MIN_HOURS or g.mean() <= threshold:
+        if begins < start or begins + pd.Timedelta(hours=24) > end or len(g) < forecast.MIN_HOURS:
             continue
         hours = pd.date_range(begins.ceil("h"), begins + pd.Timedelta(hours=24), freq="h", tz="UTC", inclusive="left")
         t0 = max((t for t in issued if begins - pd.Timedelta(hours=48) <= t <= begins - pd.Timedelta(hours=24)), default=None)
         fc = issued[t0].reindex(hours) if t0 is not None else None
-        if fc is None or fc["pm10"].notna().sum() < forecast.MIN_HOURS:
+        ok = fc is not None and fc["pm10"].notna().sum() >= forecast.MIN_HOURS
+        if g.mean() <= threshold:
+            quiet["days"] += ok
+            quiet["flagged"] += ok and bool(fc["p_exceed"].max() >= 0.5)
+            continue
+        if not ok:
             without.append(str(day))
             continue
         m = means.reindex(hours)
@@ -225,7 +231,7 @@ def replay_days(actual: pd.Series, issued: dict, start: pd.Timestamp, end: pd.Ti
             "hours": [{"ts": ts.isoformat(), "measured": r(actual.get(ts, np.nan)), "pm10": r(f.pm10), "lo": r(f.pm10_lo),
                        "hi": r(f.pm10_hi), "p": r(f.p_exceed, 3)} for ts, f in fc.iterrows()],
         })
-    return {"days": days, "without_forecast": without}
+    return {"days": days, "without_forecast": without, "quiet": quiet}
 
 
 def outage_replay(readings: pd.DataFrame, cams_df: pd.DataFrame, wx: pd.DataFrame, start: pd.Timestamp,

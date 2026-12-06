@@ -426,6 +426,7 @@ def test_backtest_uses_only_real_stations_and_replays_their_days_above_100(conn,
     assert out["stations"] == ["openaq-9"]
     assert out["data_mode"] == "mixed"  # real readings, synthetic weather
     replays = one(conn, "select replays from backtests where id=%s", (out["id"],))[0]
+    assert replays["quiet"] == {"days": 0, "flagged": 0}  # no day stayed at or below 100
     # 9 whole IST days in the window; the first began 18.5 h into it, before any forecast was 24 h old
     assert len(replays["days"]) == 8 and len(replays["without_forecast"]) == 1
     for d in replays["days"]:

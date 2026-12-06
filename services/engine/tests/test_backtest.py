@@ -92,10 +92,12 @@ def test_replay_takes_each_day_measured_above_100_and_the_forecast_issued_24_to_
     actual[thin] = 150.0
     actual = actual.drop(thin[:7])                               # 7 Jan: 17 measured hours are not a day
     issued = _issued(pd.date_range(start, end - pd.Timedelta(hours=72), freq="24h", tz="UTC"), hot_from=day[12])
+    issued[pd.Timestamp("2026-01-02", tz="UTC")]["p_exceed"] = 0.7  # its day 2, 4 Jan, stayed at 80: a false alarm
 
     out = backtest.replay_days(actual, issued, start, end)
 
     assert [d["day"] for d in out["days"]] == ["2026-01-05"] and out["without_forecast"] == ["2026-01-02"]
+    assert out["quiet"] == {"days": 3, "flagged": 1}  # 3, 4 and 6 Jan: at or below 100, with a forecast 24-48 h before
     d = out["days"][0]
     assert pd.Timestamp(d["starts_at"]) == begins
     assert pd.Timestamp(d["issued_at"]) == pd.Timestamp("2026-01-03 00:00", tz="UTC") and d["lead_hours"] == 42.5

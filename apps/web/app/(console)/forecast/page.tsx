@@ -6,7 +6,7 @@ import { getForecastDays, getInputTrial, getLatestBacktest, getLatestRun, getObs
 import type { BtDay } from "@/lib/queries";
 import { dayHour, dayShort } from "@/lib/format";
 import { inputTrials, persistenceSentence, persistenceWins, stationDays, wardDays, weatherNote } from "@/lib/forecastDays";
-import { dayLabel, pickReplay, replayText, withoutText } from "@/lib/replay";
+import { dayLabel, pickReplay, quietText, replayText, withoutText } from "@/lib/replay";
 
 export const dynamic = "force-dynamic";
 
@@ -164,7 +164,7 @@ export default async function ForecastPage({ searchParams }: { searchParams: Pro
                   <h3 style={{ margin: "0 0 8px", fontSize: 15 }}>{dayLabel(shown.day)}: measured {Math.round(shown.measured_mean)} µg/m³, forecast {shown.forecast_mean == null ? "–" : Math.round(shown.forecast_mean)}</h3>
                   <ReplayChart day={shown} />
                   <div className="small" style={{ marginTop: 12 }}>
-                    <p style={{ margin: "0 0 6px" }}><b>{said!.verdict}</b></p>
+                    <p style={{ margin: "0 0 6px" }}><b>{said!.verdict}</b> {quietText(bt.replays.quiet)}</p>
                     <p style={{ margin: "0 0 6px" }}>{said!.forecast}</p>
                     <p style={{ margin: "0 0 6px" }}>{said!.measured}</p>
                     <p className="muted" style={{ margin: 0 }}>

@@ -9,7 +9,8 @@ export interface ReplayDay {
   crossed_at: string | null; above_at_start: boolean; forecast_mean: number | null; p_exceed_max: number | null; flagged: boolean;
   forecast_crossed_at: string | null; hours: ReplayHour[];
 }
-export interface Replays { days: ReplayDay[]; without_forecast: string[] }
+// `quiet`: days at or below 100 with a forecast 24-48 h before them, and how many it flagged (not in older back-tests).
+export interface Replays { days: ReplayDay[]; without_forecast: string[]; quiet?: { days: number; flagged: number } }
 
 // The day asked for (?day=YYYY-MM-DD) when it was replayed, else the worst measured.
 export function pickReplay(r: Replays | null | undefined, day?: string): ReplayDay | null {
@@ -42,4 +43,9 @@ export function withoutText(days: string[]): string | null {
   const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
   return `${list} ${days.length === 1 ? "was" : "were"} above 100 too, but the back-test has no forecast issued 24 to 48 hours before ${days.length === 1 ? "it" : "them"}: `
     + "it issues none at an hour no station measured, nor before its window starts.";
+}
+
+export function quietText(q?: { days: number; flagged: number }): string | null {
+  if (!q?.days) return null;
+  return `For comparison, the same flag fired on ${q.flagged} of the ${q.days} days in the window that stayed at or below 100 µg/m³.`;
 }
