@@ -19,7 +19,7 @@ const pct = (v: number) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v)}%`;
 function Reply({ a }: { a: CaseAction }) {
   const r = a.reply;
   if (!r) return a.status === "requested" ? <PhotoReply id={a.id} /> : null;
-  if (!r.received) return <p>Marked not received {dayHour(r.answered_at)}. The next run escalates it under D7; nothing is assumed.</p>;
+  if (!r.received) return <p>Marked not received {dayHour(r.answered_at)}. {a.status === "requested" ? "The next run escalates it under D7" : "D7 escalated it"}; nothing is assumed.</p>;
   return (
     <div className="report-body" style={{ marginTop: 8 }}>
       <a href={`/api/site-photos/${a.id}`} target="_blank" rel="noreferrer">
