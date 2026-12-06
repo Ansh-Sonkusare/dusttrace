@@ -13,6 +13,7 @@
   replay-outage  verify the CAMS fill: hide 4 days before each forecast and score it (--days N)
   verify    data check: how much of the latest run is real; stores data_checks
   replay-rules  the evidence rules (D1, D6-D10) as of a past hour (--as-of), data up to it only; writes nothing
+  label-photos  label every unlabelled resident photo, in every ward, with the photo model (needs the vision extra)
   all       init-db, seed, ingest, run
 """
 
@@ -27,7 +28,7 @@ import sys
 
 import pandas as pd
 
-from . import db, pipeline
+from . import db, photos, pipeline
 from .config import WARDS, load_seed, load_settings
 
 
@@ -55,6 +56,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("run")
     sub.add_parser("discover")
     sub.add_parser("verify")
+    sub.add_parser("label-photos")
     rr = sub.add_parser("replay-rules")
     rr.add_argument("--as-of", required=True, help="UTC hour, e.g. 2026-10-07T14:00Z; nothing after it is visible")
     ro = sub.add_parser("replay-outage")
@@ -112,6 +114,8 @@ def main(argv: list[str] | None = None) -> int:
             as_of = pd.Timestamp(args.as_of)
             as_of = (as_of.tz_localize("UTC") if as_of.tzinfo is None else as_of.tz_convert("UTC")).floor("h")
             print(json.dumps(pipeline.replay_rules(conn, settings, as_of), indent=2, default=str, ensure_ascii=False))
+        if args.cmd == "label-photos":
+            print("photos:", json.dumps(photos.label_photos(conn)))
         if args.cmd == "discover":
             print("discover:", json.dumps(pipeline.discover_sites(conn, settings), indent=2, default=str))
         if args.cmd == "backtest":
