@@ -12,7 +12,9 @@ import pandas as pd
 
 from .agent import Decision, SiteContext
 
-SEVERITY = ["critical", "action", "node", "receptor", "sensor"]
+# A node alert is PM10 measured above 100 µg/m³ at a school or hospital in the latest hour, so it leads; the others
+# rest on forecasts, site monitors or audits.
+SEVERITY = ["node", "critical", "action", "receptor", "sensor"]
 NODE_ALERT_PM10 = 100.0  # µg/m³ in a DustTrace Node's latest hour at a school or hospital
 
 

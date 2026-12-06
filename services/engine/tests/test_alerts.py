@@ -94,6 +94,9 @@ def test_a_hospital_node_tells_the_hospital():
     assert a.title.startswith("Holy Spirit Hospital: PM10 131 µg/m³ at its DustTrace Node in the hour") and "Tell the hospital" in a.action
 
 
-def test_a_measured_node_reading_comes_before_forecast_receptor_alerts():
-    out = alerts.derive([case(sensitive_avoid=[(SPIKE[0], "School")])], nodes=[school_node(150.0)])
-    assert [a.kind for a in out] == ["node", "receptor"]
+def test_a_reading_measured_at_a_school_comes_first():
+    s = case(has_relay=False, spike_hours=SPIKE, spike_receptors=["School"], sensor_hot_hours=1,
+             sensitive_avoid=[(SPIKE[0], "School")])
+    s.avoid_now = True
+    out = alerts.derive([s], nodes=[school_node(150.0)])
+    assert [a.kind for a in out] == ["node", "critical", "action", "receptor"]

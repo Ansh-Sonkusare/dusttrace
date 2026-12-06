@@ -405,7 +405,7 @@ export interface AlertRow { id: number; kind: "critical" | "action" | "node" | "
 export async function getAlerts(runId: number): Promise<AlertRow[]> {
   return q<AlertRow>(
     `select id, kind, site_id, case_id, title, action from alerts where run_id=$1
-      order by array_position(array['critical','action','node','receptor','sensor'], kind), site_id, node_id`,
+      order by array_position(array['node','critical','action','receptor','sensor'], kind), site_id, node_id`,
     [runId],
   );
 }
