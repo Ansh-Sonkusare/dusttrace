@@ -3,7 +3,8 @@
 -- F3: each IST day in a back-test's window whose measured ward mean was above 100 µg/m³, against the forecast issued
 -- 24 to 48 h before the day began (the latest such; nothing issued later counts). Shape in dusttrace/backtest.py
 -- (replay_days): {"days": [{day, starts_at, issued_at, lead_hours, measured_mean, crossed_at, ..., hours: [...]}],
--- "without_forecast": [days with no forecast issued 24 to 48 h before them]}.
+-- "without_forecast": [days with no forecast issued 24 to 48 h before them], "quiet": {days at or below 100 with one, and
+-- how many it flagged all the same}}.
 alter table backtests add column if not exists replays jsonb;
 
 -- F4: each station's back-trajectory in each hour the inspection ranking uses (the run's first 24), as the console
