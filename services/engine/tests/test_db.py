@@ -19,6 +19,30 @@ def test_migrations_are_safe_to_rerun(conn):
     assert one(conn, "select count(*) from sites")[0] == 6
 
 
+def test_migrations_running_at_once_wait_for_each_other(conn, db_url):
+    # Two jobs (the hourly run, a back-test, a deploy) can run init-db at the same moment; on Supabase four
+    # at once deadlocked and timed out. Each run of the migrations must take its turn.
+    import threading
+
+    errors = []
+
+    def run():
+        c = db.connect(db_url)
+        try:
+            db.migrate(c)
+        except Exception as e:  # noqa: BLE001 - the test reports whatever a racing run raised
+            errors.append(e)
+        finally:
+            c.close()
+
+    threads = [threading.Thread(target=run) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+
+
 def test_synthetic_pipeline_end_to_end(conn, settings):
     report = pipeline.ingest(conn, settings, mode="synthetic", days=60)
     assert not report["weather"]["live"] and not report["readings"]["live"]

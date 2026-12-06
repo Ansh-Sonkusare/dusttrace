@@ -20,7 +20,14 @@ def connect(url: str) -> psycopg.Connection:
     return psycopg.connect(url, autocommit=False)
 
 
+MIGRATE_LOCK = 7_235_101  # any fixed number: every init-db takes the same advisory lock
+
+
 def migrate(conn: psycopg.Connection) -> list[str]:
+    """Apply every migration in one transaction. Jobs that start at once (the hourly run, a back-test, a
+    deploy) queue on an advisory lock instead of deadlocking on each other's table locks."""
+    conn.execute("set local statement_timeout = '10min'")
+    conn.execute("select pg_advisory_xact_lock(%s)", (MIGRATE_LOCK,))
     applied = []
     for f in sorted(Path(MIGRATIONS).glob("*.sql")):
         conn.execute(f.read_text(encoding="utf-8"))
