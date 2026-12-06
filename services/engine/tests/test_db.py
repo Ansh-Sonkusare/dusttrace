@@ -181,6 +181,11 @@ def test_the_ranking_reads_the_latest_dust_scores(conn, settings):
     conn.execute("update dust_scores set score=60, band='fair' where run_id=%s", (first,))
     conn.execute("update dust_scores set score=31.5, band='poor' where run_id=%s and site_id=%s", (first, lowest))
     conn.execute("update dust_scores set score=88, band='good' where run_id=%s and site_id=%s", (first, highest))
+    # A place residents reported, confirmed by an officer after the first run (as Inspect today stores it).
+    lat, lon = one(conn, "select lat, lon from sites where id='A'")
+    conn.execute("""insert into sites (id, name, activity, lat, lon, ward_id, sensor_status, demo, source)
+                    values ('rep-7', 'Construction site reported by residents (place 7)', 'excavation', %s, %s, %s,
+                            'not_connected', false, 'citizen')""", (round(lat + 0.004, 3), round(lon - 0.004, 3), settings.ward_id))
     conn.commit()
     second = pipeline.run(conn, settings)["run_id"]
     rows = _ranking(conn, second)
@@ -190,8 +195,12 @@ def test_the_ranking_reads_the_latest_dust_scores(conn, settings):
     assert (bottom[0], bottom[3], bottom[4]) == (highest, 88, "fewer_visits")
     assert "earns fewer routine visits" in bottom[5][0]
     middle = rows[1:-1]
-    assert all(r[4] is None and r[3] == 60 for r in middle)
     assert [r[2] for r in middle] == sorted((r[2] for r in middle), reverse=True)
+    # The new site has no score yet, so its place is its priority's, among the sites without a good score.
+    assert [(r[3], r[4]) for r in middle if r[0] == "rep-7"] == [(None, None)]
+    assert all(r[4] is None and r[3] == 60 for r in middle if r[0] != "rep-7")
+    # It is scored in this run, so the public map shows it from now on.
+    assert one(conn, "select count(*) from dust_scores where run_id=%s and site_id='rep-7'", (second,))[0] == 1
     # The run's own scores are written after the ranking, so the next run reads these, not run one's.
     assert one(conn, "select count(*) from dust_scores where run_id=%s", (second,))[0] == len(rows)
 
