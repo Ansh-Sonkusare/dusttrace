@@ -15,7 +15,8 @@ describe("console password", () => {
   });
 
   it("keeps resident and site-manager pages open", () => {
-    for (const p of ["/s/A", "/plan/A", "/api/report", "/_next/static/x.js", "/maplibre/worker.js", "/favicon.ico"]) {
+    for (const p of ["/s/A", "/plan/A", "/api/report", "/_next/static/x.js", "/maplibre/worker.js", "/favicon.ico",
+      "/offline/basemap/style.json", "/offline/basemap/tiles/14/11507/7236.pbf"]) {
       expect(isPublicPath(p)).toBe(true);
       expect(checkAuth(p, null, "s3cret", true)).toBe("ok");
     }

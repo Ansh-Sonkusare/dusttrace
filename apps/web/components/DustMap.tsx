@@ -7,6 +7,7 @@ import type { GeoJSONSource, Map as MLMap } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import type { MapNode, Receptor, Site, Station, Status } from "@/lib/queries";
 import { dayHour } from "@/lib/format";
+import { BASEMAP_STYLE } from "@/lib/basemap";
 
 export interface MapHour {
   ts: string;
@@ -43,8 +44,7 @@ export default function DustMap({ center, sites, receptors, stations, nodes, hou
       center,
       zoom: 13.3,
       attributionControl: { compact: true },
-      // OpenFreeMap: free OSM vector tiles, no API key (CARTO's basemaps started requiring one in 2026).
-      style: "https://tiles.openfreemap.org/styles/dark",
+      style: BASEMAP_STYLE,
     });
     m.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
     m.on("load", () => {
