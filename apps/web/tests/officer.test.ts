@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dueStops, offlineStop, routeOrder, parseOutcome } from "../lib/officer";
+import { dueForVisit, dueStops, offlineStop, routeOrder, parseOutcome } from "../lib/officer";
 
 describe("route order", () => {
   it("visits the nearest site first, then the nearest from there", () => {
@@ -17,14 +17,39 @@ describe("route order", () => {
   });
 });
 
+describe("today's visits", () => {
+  const row = (site_id: string, score: number, incentive: "top" | "fewer_visits" | null = null) => ({ site_id, score, incentive });
+
+  it("visits sites with 5 or more priority points, or an officer action open", () => {
+    const due = dueForVisit([row("busy", 30), row("quiet", 2), row("asked", 0)], ["asked"]);
+    expect(due.map((r) => r.site_id)).toEqual(["busy", "asked"]);
+  });
+
+  it("always visits a site whose Dust Score is below 40", () => {
+    expect(dueForVisit([row("poor", 0, "top")], []).map((r) => r.site_id)).toEqual(["poor"]);
+  });
+
+  it("drops routine visits to a site at 80 or above unless an officer action is open", () => {
+    expect(dueForVisit([row("good", 30, "fewer_visits")], [])).toEqual([]);
+    expect(dueForVisit([row("good", 30, "fewer_visits")], ["good"]).map((r) => r.site_id)).toEqual(["good"]);
+  });
+});
+
 describe("today's stops", () => {
   const start = { lat: 19.11, lon: 72.86 };
-  const site = (site_id: string, score: number, lat: number, lon: number) => ({ site_id, score, lat, lon });
+  const site = (site_id: string, score: number, lat: number, lon: number, incentive: "top" | "fewer_visits" | null = null) =>
+    ({ site_id, score, lat, lon, incentive });
 
   it("keeps sites scoring 5 points or more and those an open case asks the officer to see, in route order", () => {
     const ranking = [site("high-far", 40, 19.14, 72.9), site("low", 2, 19.111, 72.861), site("asked", 1, 19.12, 72.87), site("edge", 5, 19.13, 72.88)];
     const stops = dueStops(start, ranking, [{ site_id: "asked" }]);
     expect(stops.map((s) => s.site_id)).toEqual(["asked", "edge", "high-far"]);
+  });
+
+  it("applies the Dust Score rule before the route: under 40 always goes, 80 or more only when asked", () => {
+    const ranking = [site("poor", 0, 19.12, 72.87, "top"), site("good", 30, 19.111, 72.861, "fewer_visits"),
+      site("good-asked", 30, 19.13, 72.88, "fewer_visits"), site("busy", 12, 19.14, 72.9)];
+    expect(dueStops(start, ranking, [{ site_id: "good-asked" }]).map((s) => s.site_id)).toEqual(["poor", "good-asked", "busy"]);
   });
 
   it("is empty when nothing scores and nothing is asked for", () => {

@@ -24,11 +24,18 @@ export function routeOrder<T extends Point>(start: Point, sites: T[]): T[] {
   return out;
 }
 
-export const VISIT_SCORE = 5;
+// Today's visits: sites with something to look at. A Dust Score below 40 always earns a visit; one at 80
+// or above drops routine visits, so only an officer action the agent opened brings an officer there.
+export function dueForVisit<T extends { site_id: string; score: number; incentive: "top" | "fewer_visits" | null }>(
+  ranking: T[], openActionSites: string[]): T[] {
+  return ranking.filter((r) => openActionSites.includes(r.site_id) || r.incentive === "top"
+    || (r.incentive !== "fewer_visits" && r.score >= 5));
+}
 
-// Today's stops: sites scoring 5 points or more, and any whose open case waits on the officer, in route order.
-export function dueStops<T extends Point & { site_id: string; score: number }>(start: Point, ranking: T[], asked: { site_id: string }[]): T[] {
-  return routeOrder(start, ranking.filter((r) => r.score >= VISIT_SCORE || asked.some((t) => t.site_id === r.site_id)));
+// Today's stops: the sites due for a visit, in route order from the start.
+export function dueStops<T extends Point & { site_id: string; score: number; incentive: "top" | "fewer_visits" | null }>(
+  start: Point, ranking: T[], asked: { site_id: string }[]): T[] {
+  return routeOrder(start, dueForVisit(ranking, asked.map((t) => t.site_id)));
 }
 
 // A stop on the officer's day. `detail` is ward-office data (rank, points, reasons, open asks): it is never kept on

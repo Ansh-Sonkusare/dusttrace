@@ -33,7 +33,7 @@ export default async function OfficerPage({ searchParams }: { searchParams: Prom
       <main className="view officer">
         <div>
           <h1>Today&apos;s visits</h1>
-          <p className="lede">{stops.length} {stops.length === 1 ? "site" : "sites"} in visiting order from the middle of the ward. Tap what you find: it is logged at once, kept on this phone until there is signal, and counted by the next forecast run.</p>
+          <p className="lede">{stops.length} {stops.length === 1 ? "site" : "sites"} in visiting order from the middle of the ward. A site whose Dust Score is below 40 is always on the list; one at 80 or more gets no routine visit, only one for an open action. Tap what you find: it is logged at once, kept on this phone until there is signal, and counted by the next forecast run.</p>
           {stops.length > 0 && <p className="small" style={{ margin: "8px 0 0" }}><Link href="/officer/print">Print today&apos;s list for the ward office</Link></p>}
         </div>
         <OfficerApp ward={ward.id} stops={stops} start={start} boundary={ward.boundary ?? null} logged={logged} shell={shell} />

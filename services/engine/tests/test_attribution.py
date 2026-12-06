@@ -69,6 +69,54 @@ def test_unknown_monitor_is_not_counted_as_missing():
     assert r.components["unsensored"] == 0 and r.score == 0
 
 
+def three_sites(**scores):
+    """High, mid and low priority sites, with an optional latest Dust Score each."""
+    rows = [{"site_id": "hi", "name": "hi", "upwind": 0.9, "trust": 20, "has_sensor": True},
+            {"site_id": "mid", "name": "mid", "upwind": 0.5, "trust": 60, "has_sensor": True},
+            {"site_id": "lo", "name": "lo", "upwind": 0.0, "trust": 95, "has_sensor": True}]
+    return [{**r, "dust_score": scores.get(r["site_id"])} for r in rows]
+
+
+def test_a_poor_dust_score_goes_to_the_top_with_the_reason():
+    ranked = attribution.rank(three_sites(lo=31.6, hi=55))
+    assert [r.site_id for r in ranked] == ["lo", "hi", "mid"]
+    top = ranked[0]
+    assert top.rank == 1 and top.incentive == "top" and top.dust_score == 31.6
+    assert top.reasons[0] == "Its latest Dust Score is 31.6/100: below 40 puts it at the top of the list."
+    assert ranked[0].score < ranked[1].score  # the priority points themselves are unchanged
+    assert ranked[1].incentive is None and ranked[1].dust_score == 55
+
+
+def test_a_good_dust_score_earns_fewer_routine_visits_and_goes_below_the_rest():
+    ranked = attribution.rank(three_sites(hi=86))
+    assert [r.site_id for r in ranked] == ["mid", "lo", "hi"]
+    good = ranked[-1]
+    assert good.incentive == "fewer_visits" and good.rank == 3
+    assert good.reasons[0] == ("Its latest Dust Score is 86/100: 80 or more earns fewer routine visits, "
+                               "so it goes below the sites without a good score.")
+    assert len(good.reasons) == 3  # its own top two reasons stay
+
+
+def test_sites_in_the_same_band_keep_their_priority_order():
+    ranked = attribution.rank(three_sites(hi=20, lo=10, mid=90))
+    assert [r.site_id for r in ranked] == ["hi", "lo", "mid"]
+    assert ranked[0].incentive == ranked[1].incentive == "top"
+
+
+def test_without_dust_scores_the_ranking_is_unchanged():
+    plain = attribution.rank([{k: v for k, v in r.items() if k != "dust_score"} for r in three_sites()])
+    scored = attribution.rank(three_sites())
+    assert [r.site_id for r in plain] == [r.site_id for r in scored] == ["hi", "mid", "lo"]
+    assert [r.reasons for r in plain] == [r.reasons for r in scored]
+    assert all(r.incentive is None and r.dust_score is None for r in scored)
+
+
+def test_band_edges_follow_the_dust_score():
+    ranked = {r.site_id: r for r in attribution.rank(three_sites(hi=40, mid=79.9, lo=80))}
+    assert ranked["hi"].incentive is None and ranked["mid"].incentive is None
+    assert ranked["lo"].incentive == "fewer_visits"
+
+
 # D8 from measured data (issue #56): station hours above 100 µg/m³ to which the site's own plume, in the
 # measured weather of that hour, added a material share.
 NOW = pd.Timestamp("2026-10-07 12:00", tz="UTC")  # 17:30 IST

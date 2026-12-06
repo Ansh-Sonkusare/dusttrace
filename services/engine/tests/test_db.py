@@ -15,8 +15,63 @@ def one(conn, sql, params=()):
 
 
 def test_migrations_are_safe_to_rerun(conn):
-    assert db.migrate(conn) == db.migrate(conn)
+    assert db.migrate(conn, force=True) == db.migrate(conn, force=True)
     assert one(conn, "select count(*) from sites")[0] == 6
+
+
+def test_init_db_with_nothing_new_takes_no_table_lock(conn, db_url):
+    # The hourly job runs init-db. Re-running every migration took exclusive table locks that queued behind
+    # a long back-test read and blocked every reader behind them (a production back-test timed out in init-db).
+    assert db.migrate(conn) == []
+    reader = db.connect(db_url)
+    reader.execute("select count(*) from backtests")  # an open transaction holding a read lock, like a back-test
+    try:
+        c = db.connect(db_url)
+        c.execute("set statement_timeout = '3s'")
+        assert db.migrate(c) == []
+        c.close()
+    finally:
+        reader.rollback()
+        reader.close()
+
+
+def test_migrations_running_at_once_wait_for_each_other(conn, db_url):
+    # Two jobs (the hourly run, a back-test, a deploy) can run init-db at the same moment; on Supabase four
+    # at once deadlocked and timed out. Each run of the migrations must take its turn.
+    import threading
+
+    errors = []
+
+    def run():
+        c = db.connect(db_url)
+        try:
+            db.migrate(c)
+        except Exception as e:  # noqa: BLE001 - the test reports whatever a racing run raised
+            errors.append(e)
+        finally:
+            c.close()
+
+    threads = [threading.Thread(target=run) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+
+
+def test_a_vanishingly_small_probability_is_stored_as_zero(conn):
+    # The exceedance classifier can return values like 1e-60, which a Postgres real column refuses
+    # ("value out of range: underflow"), crashing the run. A probability below 1e-6 means nothing; store 0.
+    run_id = conn.execute("""insert into runs (ward_id, issued_at, data_mode, model) values ('K-East', now(), 'synthetic', 'test')
+                             returning id""").fetchone()[0]
+    ts = pd.Timestamp("2026-11-23T13:00Z")
+    db.write_forecasts(conn, run_id, pd.DataFrame({"station_id": ["ward"], "ts": [ts], "pm10": [40.0], "pm10_lo": [30.0],
+                                                   "pm10_hi": [55.0], "p_exceed": [1e-60]}))
+    db.write_forecast_daily(conn, run_id, pd.DataFrame({"station_id": ["ward"], "day": [1], "starts_at": [ts],
+                                                        "ends_at": [ts + pd.Timedelta(hours=23)], "p_exceed": [1e-60]}))
+    conn.commit()
+    assert one(conn, "select p_exceed from forecasts where run_id=%s", (run_id,))[0] == 0
+    assert one(conn, "select p_exceed from forecast_daily where run_id=%s", (run_id,))[0] == 0
 
 
 def test_synthetic_pipeline_end_to_end(conn, settings):
@@ -161,6 +216,48 @@ def test_run_ranks_every_site_for_inspection(conn, settings):
     by_site = {r[0]: r for r in rows}
     assert by_site["D"][3]["unsensored"] > 0 and by_site["A"][3]["unsensored"] == 0
     assert by_site["C"][3]["trust"] > by_site["A"][3]["trust"]  # C's monitor is untrusted
+
+
+def _ranking(conn, run_id):
+    return conn.execute("""select site_id, rank, score, dust_score, incentive, reasons from inspection_rank
+                            where run_id=%s order by rank""", (run_id,)).fetchall()
+
+
+def test_the_ranking_reads_the_latest_dust_scores(conn, settings):
+    pipeline.ingest(conn, settings, mode="synthetic", days=60)
+    first = pipeline.run(conn, settings)["run_id"]
+    rows = _ranking(conn, first)
+    # First run: no Dust Score exists yet, so the order is the priority order and nothing mentions one.
+    assert [r[0] for r in rows] == [r[0] for r in sorted(rows, key=lambda r: (-r[2], r[0]))]
+    assert all(r[3] is None and r[4] is None for r in rows)
+    assert not any("Dust Score" in x for r in rows for x in r[5])
+
+    lowest, highest = rows[-1][0], rows[0][0]
+    conn.execute("update dust_scores set score=60, band='fair' where run_id=%s", (first,))
+    conn.execute("update dust_scores set score=31.5, band='poor' where run_id=%s and site_id=%s", (first, lowest))
+    conn.execute("update dust_scores set score=88, band='good' where run_id=%s and site_id=%s", (first, highest))
+    # A place residents reported, confirmed by an officer after the first run (as Inspect today stores it).
+    lat, lon = one(conn, "select lat, lon from sites where id='A'")
+    conn.execute("""insert into sites (id, name, activity, lat, lon, ward_id, sensor_status, demo, source)
+                    values ('rep-7', 'Construction site reported by residents (place 7)', 'excavation', %s, %s, %s,
+                            'not_connected', false, 'citizen')""", (round(lat + 0.004, 3), round(lon - 0.004, 3), settings.ward_id))
+    conn.commit()
+    second = pipeline.run(conn, settings)["run_id"]
+    rows = _ranking(conn, second)
+    top, bottom = rows[0], rows[-1]
+    assert (top[0], top[1], top[3], top[4]) == (lowest, 1, 31.5, "top")
+    assert top[5][0] == "Its latest Dust Score is 31.5/100: below 40 puts it at the top of the list."
+    assert (bottom[0], bottom[3], bottom[4]) == (highest, 88, "fewer_visits")
+    assert "earns fewer routine visits" in bottom[5][0]
+    middle = rows[1:-1]
+    assert [r[2] for r in middle] == sorted((r[2] for r in middle), reverse=True)
+    # The new site has no score yet, so its place is its priority's, among the sites without a good score.
+    assert [(r[3], r[4]) for r in middle if r[0] == "rep-7"] == [(None, None)]
+    assert all(r[4] is None and r[3] == 60 for r in middle if r[0] != "rep-7")
+    # It is scored in this run, so the public map shows it from now on.
+    assert one(conn, "select count(*) from dust_scores where run_id=%s and site_id='rep-7'", (second,))[0] == 1
+    # The run's own scores are written after the ranking, so the next run reads these, not run one's.
+    assert one(conn, "select count(*) from dust_scores where run_id=%s", (second,))[0] == len(rows)
 
 
 def _case_actions(conn, site):
@@ -309,7 +406,7 @@ def test_an_outcome_logged_at_another_ward_s_site_belongs_to_that_site_s_ward(co
 def test_older_reports_get_their_site_s_ward(conn):
     conn.execute("insert into citizen_reports (site_id, kind) values ('C', 'other')")
     conn.commit()
-    db.migrate(conn)
+    db.migrate(conn, force=True)  # the migration runs over reports stored before it
     assert one(conn, "select ward_id from citizen_reports where site_id='C'")[0] == "K-East"
 
 
@@ -481,6 +578,10 @@ def test_stale_station_is_filled_from_corrected_cams_not_samples(conn, settings)
     f = out["metrics"]["filled"]
     assert f["stations"] == 1 and 95 <= f["hours"] <= 97
     assert f["corrections"]["openaq-7"]["mae"] < 3     # CAMS was a clean 0.6x of the truth
+    latest = f["corrections"]["openaq-7"]["latest"]    # the station's newest filled hour, for the public page
+    assert pd.Timestamp(latest["ts"]) == pipeline.now_hour()
+    truth = 70 + 25 * np.sin((24 * 70 + 48 - 1 - 48) / 24 * 2 * np.pi)
+    assert abs(latest["pm10"] - truth) < 3
     assert out["metrics"]["newest_real_reading"] is not None
     assert one(conn, "select count(*) from readings where station_id='openaq-7' and ts > now() - interval '90 hours'")[0] == 0
 
@@ -648,6 +749,28 @@ def test_runs_use_the_cams_features_when_cams_is_stored(conn, settings, monkeypa
     monkeypatch.setenv("DUSTTRACE_CAMS_FEATURES", "0")
     out = pipeline.run(conn, settings)
     assert not one(conn, "select model from runs where id=%s", (out["run_id"],))[0].endswith("+cams")
+
+
+def _cams_comparison(conn, mode, mae_without, mae_with, f1_without=0.9, f1_with=0.9):
+    bucket = lambda mae, f1: {"1-24": {"mae_model": mae, "f1_exceed_model": f1}, "25-48": {"mae_model": mae, "f1_exceed_model": f1}}
+    conn.execute("""insert into backtests (ward_id, kind, data_mode, train_end, test_end, origins, metrics)
+                    values ('K-East', 'cams_feature', %s, now(), now(), 30, %s)""",
+                 (mode, json.dumps({"without": bucket(mae_without, f1_without), "with_cams": bucket(mae_with, f1_with)})))
+    conn.commit()
+
+
+def test_runs_follow_the_latest_real_cams_comparison(conn, settings):
+    # Issue #65: on Sep-Nov real data CAMS raised K-East's 1-24 h error (17.42 -> 18.39 µg/m³). Like the
+    # festival and upwind inputs, CAMS stays on only while the ward's latest real-data comparison says it helps.
+    pipeline.ingest(conn, settings, mode="synthetic", days=60)
+    _real_with_cams(conn, stale_hours=2)
+    model = lambda: one(conn, "select model from runs where id=%s", (pipeline.run(conn, settings)["run_id"],))[0]
+    _cams_comparison(conn, "synthetic", 17.0, 19.0)  # synthetic evidence decides nothing
+    assert model().endswith("+cams")
+    _cams_comparison(conn, "live", 17.42, 18.39, 0.927, 0.924)
+    assert not model().endswith("+cams")
+    _cams_comparison(conn, "live", 10.30, 9.67, 0.57, 0.69)  # the Oct comparison that switched it on
+    assert model().endswith("+cams")
 
 
 def test_an_insufficient_check_is_retried_when_the_feed_backfills(conn, settings):

@@ -298,7 +298,8 @@ def run(conn, settings: Settings) -> dict:
 
 def rank_sites(conn, ward_id: str, sites: pd.DataFrame, station_ids: list[str], future: pd.DataFrame,
                ward_p: pd.Series, audits) -> list:
-    """The ranked inspection list (F4) for the next 24 h of the forecast."""
+    """The ranked inspection list (F4) for the next 24 h of the forecast, ordered by the Dust Score
+    incentives (F8) from each site's latest stored score."""
     st = db.read_frame(conn, "select id, name, lat, lon from stations where id = any(%s)", (station_ids,))
     stations = [{"id": r.id, "name": r.name, "lat": float(r.lat), "lon": float(r.lon)} for r in st.itertuples()]
     site_list = [{"id": r.id, "name": r.name, "lat": r.lat, "lon": r.lon,
@@ -306,11 +307,13 @@ def rank_sites(conn, ward_id: str, sites: pd.DataFrame, station_ids: list[str], 
     up = attribution.upwind_details(site_list, stations, future.head(24), ward_p)
     trust = {a.site_id: a.score for a in audits}
     signals = db.site_signals(conn, ward_id)
+    scores = db.latest_dust_scores(conn, ward_id)
     rows = [{"site_id": s["id"], "name": s["name"], "upwind": up[s["id"]]["exposure"],
              "upwind_station": up[s["id"]]["station"], "upwind_hours": up[s["id"]]["hours"],
              "trust": trust.get(s["id"]), "has_sensor": s["id"] in trust, "sensor_known": s["sensor_known"],
              "reports": signals.get(s["id"], {}).get("reports", 0),
-             "violations": signals.get(s["id"], {}).get("violations", 0)} for s in site_list]
+             "violations": signals.get(s["id"], {}).get("violations", 0),
+             "dust_score": scores.get(s["id"])} for s in site_list]
     return attribution.rank(rows)
 
 
@@ -629,11 +632,25 @@ def verify_actions(conn, ward_id: str, now: pd.Timestamp) -> dict:
     return counts
 
 
+def cams_helps(conn, ward_id: str) -> bool:
+    """Issue #65: CAMS stays on only while the ward's latest real-data comparison (`backtest --compare-cams`)
+    finds it does not make the back-test worse, by the same rule as the other inputs (`backtest.change`).
+    Sep 7-Oct 7 it cut K-East's 1-24 h error from 10.30 to 9.67 µg/m³; Oct 7-Dec 6 it raised it from 17.42 to
+    18.39. With no real-data comparison yet, it stays on."""
+    ev = conn.execute("""select metrics from backtests where ward_id=%s and kind='cams_feature' and data_mode='live'
+                          order by created_at desc limit 1""", (ward_id,)).fetchone()
+    if not ev or not ev[0] or "with_cams" not in ev[0]:
+        return True
+    return bt.change(ev[0]["without"], {}, ev[0]["with_cams"], {})["on"]
+
+
 def cams_features(conn, ward_id: str, station_ids: list[str]) -> pd.DataFrame | None:
     """CAMS PM10 at the run's stations for the forecast's CAMS features (issue #32), or None when off or
-    missing. On real data (Sep 7-Oct 7, 11 stations) they cut the 1-24 h MAE from 10.30 to 9.67 µg/m³ and
-    raised exceedance F1 from 0.57 to 0.69; 25-48 h was unchanged. DUSTTRACE_CAMS_FEATURES=0 turns them off."""
+    missing: when the ward's latest real-data comparison says CAMS hurts (`cams_helps`), or with
+    DUSTTRACE_CAMS_FEATURES=0."""
     if os.environ.get("DUSTTRACE_CAMS_FEATURES", "1").strip().lower() in ("0", "false", "no", "off"):
+        return None
+    if not cams_helps(conn, ward_id):
         return None
     cm = db.read_frame(conn, """select c.station_id, c.ts, c.pm10 from cams_hourly c
                                  where c.station_id = any(%s) and c.pm10 is not null""", (station_ids,))
@@ -710,7 +727,8 @@ def fill_from_cams(conn, ward_id: str, rd: pd.DataFrame, now: pd.Timestamp) -> t
         if g.empty:
             continue
         info["corrections"][sid] = {"slope": k.slope, "intercept": k.intercept, "hours": k.hours, "mae": k.mae,
-                                    "method": k.method, "last_real": last.isoformat()}
+                                    "method": k.method, "last_real": last.isoformat(),
+                                    "latest": {"ts": g.index[-1].isoformat(), "pm10": round(float(g.iloc[-1]), 1)}}
         rows.append(pd.DataFrame({"station_id": sid, "ts": g.index, "pm10": g.to_numpy(), "synthetic": False, "filled": True}))
     return (pd.concat(rows, ignore_index=True) if rows else pd.DataFrame(columns=rd.columns)), info
 
@@ -747,6 +765,7 @@ def compare_cams(conn, settings: Settings, days: int = 30) -> dict:
     runs = {name: bt.run(use[["station_id", "ts", "pm10"]], wx, start, end, settings.horizon_hours, 24,
                          settings.exceed_threshold, cams=c) for name, c in (("without", None), ("with_cams", cm))}
     metrics = {k: r.metrics for k, r in runs.items()}
+    change = bt.change(metrics["without"], {}, metrics["with_cams"], {})
     wx_used = wx[(wx["ts"] >= use["ts"].min()) & (wx["ts"] <= end)]
     mode = ("live" if not wx_used["synthetic"].any() else "mixed") if is_real else "synthetic"
     r0 = runs["without"]
@@ -756,9 +775,9 @@ def compare_cams(conn, settings: Settings, days: int = 30) -> dict:
         """insert into backtests (ward_id, kind, data_mode, stations, train_end, test_end, origins, metrics, note)
            values (%s,'cams_feature',%s,%s,%s,%s,%s,%s,%s) returning id""",
         (settings.ward_id, mode, r0.stations, r0.train_end.to_pydatetime(), r0.test_end.to_pydatetime(), r0.origins,
-         json.dumps(metrics), note)).fetchone()
+         json.dumps({**metrics, "change": change}), note)).fetchone()
     conn.commit()
-    return {"id": row[0], "data_mode": mode, "origins": r0.origins, "metrics": metrics}
+    return {"id": row[0], "data_mode": mode, "origins": r0.origins, "metrics": metrics, "change": change}
 
 
 def compare_inputs(conn, settings: Settings, days: int = 60) -> dict:

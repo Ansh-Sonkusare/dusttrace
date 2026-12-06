@@ -1,8 +1,9 @@
 """Dust Score (PRD F8): a public 0-100 per site, shown next to the PM readings on the site's LED board.
 
 Higher is better. Proposed weights (PRD): sensor trust 30, spikes traced to the site 25, Safe-Work
-Windows followed 20, verified citizen reports 15, inspection history 10. Proposed incentives, to be
-designed with BMC: 80+ earns fewer routine inspections; below 40 goes to the top of the list.
+Windows followed 20, verified citizen reports 15, inspection history 10. Incentives (PRD), applied by
+the inspection ranking (attribution.rank) from each site's latest stored score: 80+ earns fewer
+routine inspections; below 40 goes to the top of the list.
 """
 
 from __future__ import annotations

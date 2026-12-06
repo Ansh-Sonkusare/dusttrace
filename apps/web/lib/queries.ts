@@ -3,6 +3,7 @@ import type { AuditBench } from "./audit";
 import { nodeStatus } from "./node";
 import { groupReports, PLACE_DAYS, type Place } from "./places";
 import type { DayRow, InputChange } from "./forecastDays";
+import type { StationPmRow } from "./stationPm";
 
 export type Status = "go" | "caution" | "avoid";
 
@@ -249,12 +250,14 @@ export interface RankRow {
   site_id: string; name: string; rank: number; score: number; reasons: string[];
   components: { upwind: number; trust: number; reports: number; unsensored: number; violations: number };
   demo: boolean; source: string; lat: number; lon: number;
+  dust_score: number | null; incentive: "top" | "fewer_visits" | null;
 }
 
-// The ranked "Inspect today" list (F4) for a run.
+// The ranked "Inspect today" list (F4) for a run, ordered with the Dust Score incentives (F8).
 export async function getRanking(runId: number): Promise<RankRow[]> {
   return q<RankRow>(
-    `select r.site_id, s.name, r.rank, r.score, r.reasons, r.components, s.demo, s.source, s.lat, s.lon
+    `select r.site_id, s.name, r.rank, r.score, r.reasons, r.components, s.demo, s.source, s.lat, s.lon,
+            r.dust_score, r.incentive
        from inspection_rank r join sites s on s.id = r.site_id where r.run_id=$1 order by r.rank`,
     [runId],
   );
@@ -341,6 +344,34 @@ export async function getDustScores(runId: number, siteId?: string): Promise<Dus
       order by site_id`,
     [runId, siteId ?? null],
   );
+}
+
+// Active sites with a Dust Score in the run: only what the public shape (publicScores) keeps is selected.
+export async function getScoredSites(runId: number) {
+  return q<{ site_id: string; name: string; score: number; band: string; demo: boolean; lat: number; lon: number }>(
+    `select d.site_id, s.name, d.score, d.band, s.demo, s.lat, s.lon from dust_scores d join sites s on s.id = d.site_id
+      where d.run_id=$1 and s.active order by s.demo, s.id`,
+    [runId],
+  );
+}
+
+// Real stations (not seed placeholders) that have measured PM10, nearest to the site first, each with its
+// newest measured hour and the newest hour its ward's latest run filled from CAMS (issue #28).
+export async function getStationPm(siteId: string): Promise<StationPmRow[]> {
+  const rows = await q<StationPmRow>(
+    `select st.name as station, st_distance(st.geom, s.geom)::float as metres, m.ts as measured_ts, m.pm10::float as measured_pm10,
+            (lr.metrics #>> array['filled', 'corrections', st.id, 'latest', 'ts'])::timestamptz as filled_ts,
+            (lr.metrics #>> array['filled', 'corrections', st.id, 'latest', 'pm10'])::float as filled_pm10
+       from sites s
+       join stations st on st.source <> 'seed'
+       join lateral (select r.ts, r.pm10 from readings r where r.station_id = st.id and not r.synthetic and r.pm10 is not null
+                      order by r.ts desc limit 1) m on true
+       left join latest_run lr on lr.ward_id = st.ward_id
+      where s.id = $1
+      order by metres`,
+    [siteId],
+  );
+  return rows.map((r) => ({ ...r, measured_ts: r.measured_ts && iso(r.measured_ts), filled_ts: r.filled_ts && iso(r.filled_ts) }));
 }
 
 // Reports from one device: in the last hour, and today for the same site (or for places with no site).
