@@ -63,13 +63,15 @@ export default function StopMap({ start, stops, boundary, done }: {
       m.addSource("route", { type: "geojson", data: { type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: [start, ...stops].map((p) => [p.lon, p.lat]) } } });
       m.addLayer({ id: "route", type: "line", source: "route", layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": "#F2F2F2", "line-width": 2, "line-opacity": 0.55 } });
     };
+    // The credit starts open on a narrow map and covers much of it; start it folded (the "i" button opens it).
+    const fold = () => el.current?.querySelector(".maplibregl-compact-show")?.classList.remove("maplibregl-compact-show");
     let styled = false;
-    m.on("load", () => { styled = true; overlays(); });
+    m.on("load", () => { styled = true; overlays(); fold(); });
     m.on("error", () => {
       if (styled) return;
       styled = true;
       m.setStyle(BARE);
-      m.once("style.load", overlays);
+      m.once("style.load", () => { overlays(); fold(); });
     });
     return () => m.remove();
     // The stops are fixed for the page; a new list comes with a new page.
