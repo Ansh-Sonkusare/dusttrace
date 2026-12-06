@@ -1,0 +1,23 @@
+# Optional: Postgres + PostGIS for the offline demo, for a laptop without them installed (docs/demo.md).
+# Pull the image while online:  docker compose -f scripts/offline-demo.compose.yml pull
+# Then:  docker compose -f scripts/offline-demo.compose.yml up -d
+#        DEMO_DATABASE_URL=postgresql://postgres@localhost:5433/dusttrace_demo scripts/offline-demo.sh start <snapshot>
+# DEMO_PG_MAJOR must be production's Postgres major version or newer (the snapshot command prints it).
+# Reachable from this laptop only (127.0.0.1), so it needs no password.
+name: dusttrace-demo
+services:
+  db:
+    image: postgis/postgis:${DEMO_PG_MAJOR:-16}-3.5
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - dusttrace-demo:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 5s
+      retries: 10
+
+volumes:
+  dusttrace-demo:

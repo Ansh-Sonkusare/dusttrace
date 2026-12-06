@@ -53,6 +53,7 @@ start() {
   if [ -n "$dump" ]; then
     need pg_restore
     [ -f "$dump" ] || die "no such snapshot: $dump"
+    dump="$(cd "$(dirname "$dump")" && pwd)/$(basename "$dump")"
     if [[ "$dump" == *.enc ]]; then
       need openssl
       say "Decrypting $(basename "$dump")"
@@ -101,7 +102,7 @@ start() {
 
   local link="localhost"
   [ "$HOST" = "0.0.0.0" ] || link="$HOST"
-  say "Console: http://$link:$PORT   password: $DUSTTRACE_PASSWORD   (database: $DEMO_DB)"
+  say "Console: http://$link:$PORT   password: $DUSTTRACE_PASSWORD   (database: $(echo "$DEMO_DB" | sed -E 's#(//[^:/@]*):[^@/]*@#\1:***@#'))"
   echo "   Engine, in a second terminal:  source offline/demo.env && cd services/engine && python -m dusttrace run"
   echo "   Stop with Ctrl-C; 'scripts/offline-demo.sh start' serves again without restoring."
   cd "$WEB"
