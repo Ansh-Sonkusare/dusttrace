@@ -14,6 +14,11 @@
   verify    data check: how much of the latest run is real; stores data_checks
   replay-rules  the evidence rules (D1, D6-D10) as of a past hour (--as-of), data up to it only; writes nothing
   all       init-db, seed, ingest, run
+
+Offline demo kit (docs/demo.md):
+  snapshot  dump DATABASE_URL to one compressed file (--out; default offline/dusttrace-<UTC time>.dump)
+  restore   load a snapshot into a fresh database on this machine (FILE --into URL); never DATABASE_URL
+  basemap   save the pilot wards' map tiles, fonts and style for the console to serve (needs network)
 """
 
 from __future__ import annotations
@@ -27,8 +32,8 @@ import sys
 
 import pandas as pd
 
-from . import db, pipeline
-from .config import WARDS, load_seed, load_settings
+from . import db, offline, pipeline
+from .config import REPO_ROOT, WARDS, load_seed, load_settings
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -67,11 +72,35 @@ def main(argv: list[str] | None = None) -> int:
     al = sub.add_parser("all")
     al.add_argument("--mode", choices=["auto", "live", "synthetic"], default="auto")
     al.add_argument("--days", type=int, default=420)
+    sn = sub.add_parser("snapshot", help="dump DATABASE_URL to one compressed file for the offline demo")
+    sn.add_argument("--out", help="file to write (default offline/dusttrace-<UTC time>.dump in the repo)")
+    rs = sub.add_parser("restore", help="load a snapshot into a fresh database on this machine")
+    rs.add_argument("file")
+    rs.add_argument("--into", required=True, help="the local database to (re)create, e.g. postgresql://postgres@localhost:5432/dusttrace_demo")
+    bm = sub.add_parser("basemap", help="save the pilot wards' basemap for the console to serve offline")
+    bm.add_argument("--out", default=str(REPO_ROOT / "apps" / "web" / "public" / "offline" / "basemap"))
     args = p.parse_args(argv)
 
     settings = load_settings()
     if args.ward:
         settings = dataclasses.replace(settings, ward_id=args.ward)
+    if args.cmd == "snapshot":
+        stamp = pd.Timestamp.now(tz="UTC").strftime("%Y%m%d-%H%M")
+        out = args.out or REPO_ROOT / "offline" / f"dusttrace-{stamp}.dump"
+        took = offline.snapshot(settings.database_url, out)
+        print(f"snapshot: {took['file']} ({took['bytes'] / 1e6:.1f} MB) from Postgres {took['server_version']}; "
+              f"latest runs {json.dumps(took['latest_runs'])}")
+        return 0
+    if args.cmd == "restore":
+        got = offline.restore(args.file, args.into)
+        print(f"restored {args.file} into {got['database']}: {got['tables']} tables, PostGIS in {got['postgis_schema']}, "
+              f"migrations applied {got['migrations_applied'] or 'none'}; latest runs {json.dumps(got['latest_runs'])}")
+        return 0
+    if args.cmd == "basemap":
+        got = offline.fetch_basemap(args.out)
+        print(f"basemap: {len(got['tiles'])} tiles and {len(got['glyph_ranges'])} glyph ranges for {', '.join(got['fonts'])} "
+              f"({got['bytes'] / 1e6:.1f} MB) in {got['dir']}; box {got['bbox']}")
+        return 0
     with db.connect(settings.database_url) as conn:
         if args.cmd in ("init-db", "all"):
             print("migrations:", db.migrate(conn))
