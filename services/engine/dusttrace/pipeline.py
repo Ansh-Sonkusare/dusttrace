@@ -13,7 +13,7 @@ import pandas as pd
 from psycopg.types.json import Jsonb
 
 from . import agent, alerts, attribution, audit, backtest as bt, db, dust_score, fill, forecast, windows
-from . import effect, geo, housing, signature, verify as verify_mod
+from . import effect, exposure, geo, housing, signature, verify as verify_mod
 from .config import Settings, load_seed
 from .sources import cams, ohsome, openaq, openmeteo, overpass, synthetic
 
@@ -28,7 +28,7 @@ def now_hour() -> pd.Timestamp:
 
 
 def ingest(conn, settings: Settings, mode: str = "auto", days: int = 120) -> dict:
-    """Load weather (history + 3-day forecast) and station readings. Returns what was loaded and how."""
+    """Load weather (history + forecast past 72 h) and station readings. Returns what was loaded and how."""
     seed = load_seed(settings.ward_id)
     ward = seed["ward"]
     now = now_hour()
@@ -39,7 +39,7 @@ def ingest(conn, settings: Settings, mode: str = "auto", days: int = 120) -> dic
     if mode in ("auto", "live"):
         try:
             past = min(days, 92)
-            wx = openmeteo.fetch_forecast(ward["center_lat"], ward["center_lon"], past_days=past, forecast_days=3)
+            wx = openmeteo.fetch_forecast(ward["center_lat"], ward["center_lon"], past_days=past, forecast_days=4)
             wx_live = not wx.empty
         except Exception as e:  # network blocked, API down, etc.
             if mode == "live":
@@ -203,7 +203,8 @@ def load_sites_osm(conn, settings: Settings) -> int:
 
 
 def run(conn, settings: Settings) -> dict:
-    """Train, forecast 48 h, model plumes and issue Safe-Work Windows. Writes one `runs` row."""
+    """Train, forecast 72 h (hourly, and P(24 h mean > 100) for days 1-3), model plumes and issue 48 h of
+    Safe-Work Windows. Writes one `runs` row."""
     ward_id = settings.ward_id
     wx = db.read_frame(conn, "select ts, wind_speed, wind_dir, blh, temp, rh, precip, synthetic from weather_hourly where ward_id=%s order by ts", (ward_id,))
     rd = db.read_frame(conn, """select r.station_id, r.ts, r.pm10, r.pm25, r.synthetic from readings r
@@ -229,10 +230,11 @@ def run(conn, settings: Settings) -> dict:
 
     # Train on measured hours only; filled hours only let the forecast start from now.
     train_rd = rd[~rd["filled"].astype(bool)]
-    cm = cams_features(conn, ward_id, list(active))
-    model = forecast.train(train_rd[["station_id", "ts", "pm10"]], wx, settings.horizon_hours, settings.exceed_threshold,
-                           cams=cm)
-    fc = forecast.predict(model, rd[["station_id", "ts", "pm10"]], wx, t0, settings.horizon_hours, cams=cm)
+    inputs, inputs_on = forecast_inputs(conn, ward_id, list(active))
+    model = forecast.train(train_rd[["station_id", "ts", "pm10"]], wx, settings.forecast_hours, settings.exceed_threshold,
+                           **inputs)
+    fc = forecast.predict(model, rd[["station_id", "ts", "pm10"]], wx, t0, settings.forecast_hours, cams=inputs["cams"])
+    daily = forecast.predict_daily(model, rd[["station_id", "ts", "pm10"]], wx, t0, cams=inputs["cams"])
 
     data_mode = _mode(wx["synthetic"].any(), wx["synthetic"].all(), rd["synthetic"].any(), rd["synthetic"].all())
     if data_mode == "live" and rd["filled"].astype(bool).any():
@@ -243,20 +245,30 @@ def run(conn, settings: Settings) -> dict:
     fill_info["hours"] = int(used.groupby("station_id").size().max()) if len(used) else 0
     metrics = {**model.metrics, "stations": list(active), "audit": bench, "newest_real_reading": newest_real,
                "filled": fill_info, "inputs": verify_mod.input_shares(rd, t0),
+               "forecast_hours": settings.forecast_hours, "forecast_inputs": inputs_on,
+               # Hours after t0 with a weather forecast. The PM10 forecast stops where it does.
+               "weather_hours": int(wx["ts"].between(t0 + pd.Timedelta(hours=1), t0 + pd.Timedelta(hours=settings.forecast_hours)).sum()),
                "signatures": {k: {x: v[x] for x in ("signature", "pm10", "ratio", "base_ratio", "ts")} for k, v in sigs.items()}}
-    model_name = "lightgbm-direct-v1" + ("+cams" if cm is not None else "")
+    model_name = "lightgbm-direct-v1" + "".join(f"+{k}" for k, on in (("cams", inputs_on["cams"]), ("festival", inputs_on["festival"]),
+                                                                       ("upwind-sites", inputs_on["upwind_sites"])) if on)
     run_id = db.create_run(conn, ward_id, t0.to_pydatetime(), data_mode, model_name, metrics)
     db.write_forecasts(conn, run_id, fc)
+    db.write_forecast_daily(conn, run_id, daily)
     db.write_audits(conn, run_id, audits)
 
     ward_fc = fc[fc["station_id"] == "ward"].set_index("ts")["p_exceed"]
     future = wx[(wx["ts"] > t0) & (wx["ts"] <= t0 + pd.Timedelta(hours=settings.horizon_hours))]
+    future = future.merge(windows.rain_effect(wx), on="ts", how="left")
     sites = db.read_sites(conn, ward_id)
     recs = db.read_receptors(conn, ward_id)
     for c in ["lat", "lon"]:
         recs[c] = recs[c].astype(float)
+    boundary = load_seed(ward_id)["ward"].get("boundary")  # the polygon itself: it runs past the ward's rough box
+    recs["in_ward"] = [geo.inside(r.lat, r.lon, boundary) for r in recs.itertuples()]
     hours = windows.evaluate(sites, recs, future, ward_fc, settings)
-    db.write_site_hours(conn, run_id, hours)
+    plans = exposure.plan(hours)
+    db.write_site_hours(conn, run_id, hours, plans)
+    db.write_exposure_avoided(conn, run_id, plans)
     ranked = rank_sites(conn, ward_id, sites, list(active), future, ward_fc, audits)
     db.write_ranking(conn, run_id, ranked)
     known = sites.set_index("id")["sensor_known"].to_dict()
@@ -265,14 +277,23 @@ def run(conn, settings: Settings) -> dict:
     metrics_extra = {"dry_windy_hours": len(windy)}
     metrics_extra["verified"] = verify_actions(conn, ward_id, now_hour())
     states = respond(conn, ward_id, run_id, now_hour(), hours, recs, ward_fc, audits, hot, sites, sigs, windy)
+    metrics_extra["evidence"] = {  # what D8 and D10 saw this run, hour by hour (issue #56)
+        s.ctx.site_id: {"exceedances_7d": s.ctx.exceedances_7d, "ignored_windows": s.ctx.ignored_windows,
+                        "non_construction": s.ctx.non_construction,
+                        "days": {x["date"]: {"cause": x["cause"], "hours": [{**h, "ts": h["ts"].isoformat()} for h in x["hours"]]}
+                                 for x in s.ctx.exceedance_days}}
+        for s in states if s.ctx.exceedance_days or s.ctx.ignored_windows}
     conn.execute("update runs set metrics = metrics || %s where id=%s", (Jsonb(metrics_extra), run_id))
     db.write_alerts(conn, run_id, alerts.derive(states))
     conn.commit()
 
     counts = pd.Series([h.status for h in hours]).value_counts().to_dict()
+    ward_days = daily[daily["station_id"] == "ward"]
     return {"run_id": run_id, "issued_at": t0.isoformat(), "data_mode": data_mode,
             "metrics": metrics, "window_counts": counts, "stations": list(active),
-            "sensor_trust": {a.site_id: a.score for a in audits}}
+            "sensor_trust": {a.site_id: a.score for a in audits},
+            "ward_days": [{"day": int(r.day), "from": r.starts_at.isoformat(), "to": r.ends_at.isoformat(),
+                           "p_24h_mean_above_100": round(float(r.p_exceed), 3)} for r in ward_days.itertuples()]}
 
 
 def rank_sites(conn, ward_id: str, sites: pd.DataFrame, station_ids: list[str], future: pd.DataFrame,
@@ -314,20 +335,49 @@ def score_sites(conn, ward_id: str, ranked, audits, sensor_known: dict | None = 
 
 
 def audit_sensors(conn, ward_id: str, rd: pd.DataFrame, wx: pd.DataFrame, t0: pd.Timestamp):
-    """Simulate each site's sensor from the ambient series, store the readings, and score them (F1).
+    """Simulate each site's sensor on its nearest station, store the readings, and score them (F1).
 
-    Also scores a 50-sensor benchmark with known faults, so each run reports the audit's precision
-    and recall under the current weather.
+    The ambient is the stations' measured hours, never CAMS-filled ones, so the audit covers the days up
+    to the newest measured hour: while the feed lags, reruns score the same week and give the same
+    numbers. Each run also scores a 50-sensor benchmark with known faults: precision and recall of the
+    rule checks, of the Isolation Forest on residuals against neighbours, and of both, per fault too.
     """
-    specs = [audit.SensorSpec(r.sensor_id, r.site_id, float(r.lat), float(r.lon), float(r.area_m2),
-                              r.activity, r.fault) for r in db.read_sensor_specs(conn, ward_id).itertuples()]
-    ambient = rd.groupby("ts")["pm10"].mean()
-    sim = audit.simulate(specs, ambient, wx, t0)
+    measured = rd[~rd["filled"].astype(bool) & (rd["ts"] <= t0)].dropna(subset=["pm10"])
+    if measured.empty:
+        log.warning("No measured station hours up to %s: site sensors not audited", t0)
+        return [], {"n": 0, "not_enough_data": "no measured station hours"}, {}
+    as_of = measured["ts"].max().floor("h")
+    start = as_of - pd.Timedelta(days=audit.SIM_DAYS)
+    measured = measured[measured["ts"] > start]
+    pm10 = measured.pivot_table(index="ts", columns="station_id", values="pm10").reindex(
+        pd.date_range(start + pd.Timedelta(hours=1), as_of, freq="h"))
+    if not (pm10.notna().mean() >= 0.5).any():
+        log.warning("No station measured PM10 in half the hours to %s: site sensors not audited", as_of)
+        return [], {"n": 0, "not_enough_data": "no station measured PM10 in half the hours"}, {}
+    st = db.read_frame(conn, "select id, name, lat, lon from stations where id = any(%s)", (list(pm10.columns),))
+    ambient = audit.Ambient(tuple(audit.Station(r.id, r.name, float(r.lat), float(r.lon)) for r in st.itertuples()), pm10)
+    nodes = db.node_pm10(conn, ward_id, start, as_of)
+    w = conn.execute("select center_lat, center_lon from wards where id=%s", (ward_id,)).fetchone()
+    centre = (float(w[0]), float(w[1]))
+
+    specs = [audit.SensorSpec(r.sensor_id, r.site_id, float(r.lat), float(r.lon), float(r.area_m2), r.activity, r.fault,
+                              calibrated_on=audit.simulated_calibration(r.sensor_id, as_of) if r.simulated
+                              else (pd.Timestamp(r.calibrated_on, tz="UTC") if pd.notna(r.calibrated_on) else None),
+                              imagery=r.imagery if pd.notna(r.imagery) else None)
+             for r in db.read_sensor_specs(conn, ward_id, as_of, audit.IMAGERY_DAYS).itertuples()]
+    db.write_calibration(conn, {s.sensor_id: s.calibrated_on for s in specs if s.calibrated_on is not None})
+    sim = audit.simulate(specs, ambient, wx, as_of)
     db.write_site_readings(conn, sim)
-    results = [audit.score(s, sim, ambient, wx, t0) for s in specs]
-    by_site = {s.sensor_id: s.site_id for s in specs}
-    hot = {by_site[k]: v for k, v in audit.hot_hours(sim, ambient, t0).items()}
-    return results, audit.benchmark(ambient, wx, t0), hot
+    results = [audit.score(s, sim, ambient, wx, as_of) for s in specs]
+    bench = audit.benchmark(ambient, wx, as_of, centre, nodes=nodes)
+    used = measured[measured["station_id"].isin(list(bench["stations"]))]
+    bench.update(as_of=as_of.isoformat(), nodes=[] if nodes is None else sorted(nodes.columns),
+                 synthetic_ambient=bool(used["synthetic"].astype(bool).any()))
+    hot = {}
+    if t0 - as_of <= pd.Timedelta(hours=FRESH_HOURS):  # D4 is about now; an old week says nothing about it
+        by_site = {s.sensor_id: s.site_id for s in specs}
+        hot = {by_site[k]: v for k, v in audit.hot_hours(sim, specs, ambient, as_of).items()}
+    return results, bench, hot
 
 
 def respond(conn, ward_id: str, run_id: int, now: pd.Timestamp, hours, recs: pd.DataFrame,
@@ -337,7 +387,7 @@ def respond(conn, ward_id: str, run_id: int, now: pd.Timestamp, hours, recs: pd.
     decide, and update the site's open case. Returns each site's state for the ward alerts (F11)."""
     names = recs.set_index("id")["name"].to_dict()
     kinds = recs.set_index("id")["kind"].to_dict()
-    sites = db.read_frame(conn, """select s.id, s.name, s.activity, s.lat, s.lon, n.id is not null as has_sensor,
+    sites = db.read_frame(conn, """select s.id, s.name, s.activity, s.lat, s.lon, s.area_m2, n.id is not null as has_sensor,
                                           coalesce(n.has_relay, false) as has_relay
                                      from sites s left join site_sensors n on n.site_id = s.id
                                     where s.ward_id=%s and s.active order by s.id""", (ward_id,))
@@ -347,9 +397,8 @@ def respond(conn, ward_id: str, run_id: int, now: pd.Timestamp, hours, recs: pd.
     else:
         known = {}
     trust = {a.site_id: a.score for a in audits}
-    signals = db.site_signals(conn, ward_id)
+    evidence, _ = rule_evidence(conn, ward_id, sites, now, db.site_signals(conn, ward_id))
     accepted = db.plans_accepted_today(conn, ward_id)
-    hot_sites = db.hot_node_sites(conn, ward_id, now)
     states = []
     for s in sites.itertuples():
         # Only hours when dusty work is allowed (06:00-22:00 IST) can need a site to act.
@@ -369,10 +418,7 @@ def respond(conn, ward_id: str, run_id: int, now: pd.Timestamp, hours, recs: pd.
                                           for r, c in h.exposures if kinds.get(r) in ("school", "hospital")),
             sensor_hot_hours=hot.get(s.id, 0),
             pending_requests=db.pending_requests(conn, s.id),
-            citizen_reports=signals.get(s.id, {}).get("reports", 0),
-            confirmed_violation=signals.get(s.id, {}).get("confirmed_violation", False),
-            satellite_active=signals.get(s.id, {}).get("satellite", False),
-            receptor_node_hot=s.id in hot_sites,
+            **evidence[s.id],
         )
         decision = agent.decide(ctx)
         case_id = db.write_case(conn, run_id, s.id, decision)
@@ -380,6 +426,75 @@ def respond(conn, ward_id: str, run_id: int, now: pd.Timestamp, hours, recs: pd.
         states.append(alerts.SiteState(ctx, decision, case_id, s.id in accepted,
                                        avoid_now=first is not None and first.status == "avoid"))
     return states
+
+
+WEEK = pd.Timedelta(days=7)
+
+
+def rule_evidence(conn, ward_id: str, sites: pd.DataFrame, now: pd.Timestamp, signals: dict) -> tuple[dict, dict]:
+    """Per site, the SiteContext fields the evidence rules read (D1, D6-D10), from data up to `now` only, and
+    the measured station hours behind D8 (issue #56). `signals` is `db.site_signals` as of the same moment."""
+    st = db.read_frame(conn, "select id, name, lat, lon from stations where ward_id=%s and source <> 'seed'", (ward_id,))
+    stations = [{"id": r.id, "name": r.name, "lat": float(r.lat), "lon": float(r.lon)} for r in st.itertuples()]
+    rd = db.read_frame(conn, """select r.station_id, r.ts, r.pm10, r.pm25, r.synthetic from readings r
+                                 join stations s on s.id = r.station_id
+                                where s.ward_id=%s and s.source <> 'seed' and not r.synthetic and r.pm10 is not null
+                                  and r.ts > %s and r.ts <= %s""",
+                       (ward_id, (now - WEEK - pd.Timedelta(days=signature.BASE_DAYS)).to_pydatetime(), now.to_pydatetime()))
+    wx = db.read_frame(conn, """select ts, wind_speed, wind_dir, blh, synthetic, is_forecast from weather_hourly
+                                 where ward_id=%s and ts > %s and ts <= %s""",
+                       (ward_id, (now - WEEK).to_pydatetime(), now.to_pydatetime()))
+    for f in (rd, wx):
+        f["ts"] = pd.to_datetime(f["ts"], utc=True)
+    rd[["pm10", "pm25"]] = rd[["pm10", "pm25"]].astype(float)
+    wx[["wind_speed", "wind_dir", "blh"]] = wx[["wind_speed", "wind_dir", "blh"]].astype(float)
+    site_list = [{"id": r.id, "lat": float(r.lat), "lon": float(r.lon), "area_m2": float(r.area_m2),
+                  "activity": r.activity} for r in sites.itertuples()]
+    att = attribution.measured_exceedances(site_list, stations, attribution.local_exceedances(rd), wx, now)
+    base = signature.baselines(rd, now - WEEK)
+    hot = db.hot_node_sites(conn, ward_id, now)
+    hot_sensitive = db.hot_node_sites(conn, ward_id, now, kinds=["school", "hospital"])
+    ignored = db.ignored_windows(conn, ward_id, now)
+    out = {}
+    for s in site_list:
+        days = attribution.by_ist_day(att[s["id"]])
+        causes = signature.day_causes(days, base)
+        sig = signals.get(s["id"], {})
+        out[s["id"]] = dict(
+            exceedances_7d=len(days),
+            exceedance_days=[{**max(h, key=lambda x: x["pm10"]), "date": d, "hours": h, "cause": causes[d]}
+                             for d, h in days.items()],
+            non_construction=signature.non_construction(causes), ignored_windows=ignored.get(s["id"], 0),
+            referred=sig.get("referred", False), citizen_reports=sig.get("reports", 0),
+            confirmed_violation=sig.get("confirmed_violation", False), satellite_active=sig.get("satellite", False),
+            receptor_node_hot=s["id"] in hot, sensitive_node_hot=s["id"] in hot_sensitive)
+    return out, att
+
+
+def replay_rules(conn, settings: Settings, as_of: pd.Timestamp) -> dict:
+    """The evidence rules (D1, D6-D10) as of a past hour, on data up to `as_of` only and with no forecast:
+    for weeks the live feed no longer covers (issue #56). Writes nothing."""
+    ward_id = settings.ward_id
+    sites = db.read_frame(conn, """select s.id, s.name, s.activity, s.lat, s.lon, s.area_m2, s.demo, s.source,
+                                          s.sensor_status <> 'not_connected' as sensor_known,
+                                          n.id is not null as has_sensor, coalesce(n.has_relay, false) as has_relay
+                                     from sites s left join site_sensors n on n.site_id = s.id
+                                    where s.ward_id=%s and s.active and (%s or not s.demo) order by s.id""",
+                          (ward_id, db.demo_sites()))
+    evidence, att = rule_evidence(conn, ward_id, sites, as_of, db.site_signals(conn, ward_id, as_of))
+    out = []
+    for s in sites.itertuples():
+        ctx = agent.SiteContext(site_id=s.id, name=s.name, activity=s.activity, has_sensor=bool(s.has_sensor),
+                                has_relay=bool(s.has_relay), trust=None, now=as_of, sensor_known=bool(s.sensor_known),
+                                **evidence[s.id])
+        d = agent.decide(ctx)
+        out.append({"site_id": s.id, "name": s.name, "demo": bool(s.demo), "source": s.source,
+                    "exceedance_days": ctx.exceedances_7d, "non_construction": ctx.non_construction,
+                    "ignored_windows": ctx.ignored_windows, "hours": att[s.id],
+                    "signals": d.signals if d else [], "triggers": d.triggers if d else [],
+                    "actions": [{"action": a.action, "route": a.route, "rule": a.rule, "status": a.status, "reason": a.reason}
+                                for a in d.final] if d else []})
+    return {"ward": ward_id, "as_of": as_of.isoformat(), "sites": out}
 
 
 FILL_MAX_STALE = pd.Timedelta(days=30)  # a station silent for longer is treated as closed, not filled
@@ -506,10 +621,11 @@ def verify_actions(conn, ward_id: str, now: pd.Timestamp) -> dict:
                       res["during"], res["baseline"], res["change_pct"], res["days"], res["verdict"], res["note"],
                       now.to_pydatetime()))
         if res["verdict"] == "drop":
-            conn.execute("""update cases set state='DONE', closed_at=now(), updated_at=now(), stop_reason=%s
-                            where id=%s and closed_at is null""",
-                         (f"Verified: PM10 at {pick[1]} was {abs(res['change_pct']):.0f}% below comparable days "
-                          f"after {action.replace('_', ' ').lower()}.", cid))
+            why = (f"Verified: PM10 at {pick[1]} was {abs(res['change_pct']):.0f}% below comparable days "
+                   f"after {action.replace('_', ' ').lower()}.")
+            if conn.execute("""update cases set state='DONE', closed_at=now(), updated_at=now(), stop_reason=%s
+                               where id=%s and closed_at is null""", (why, cid)).rowcount:
+                db.write_actions(conn, cid, "final", [agent.verified_close(why)])
         counts["checked"] += 1
         counts[res["verdict"]] += 1
     conn.commit()
@@ -529,6 +645,34 @@ def cams_features(conn, ward_id: str, station_ids: list[str]) -> pd.DataFrame | 
     cm["ts"] = pd.to_datetime(cm["ts"], utc=True)
     cm["pm10"] = cm["pm10"].astype(float)
     return cm
+
+
+def upwind_tables(conn, station_ids: list[str]) -> dict | None:
+    """Mapped construction upwind of each station (forecast.upwind_site_area), from the active real sites (OSM or
+    satellite-confirmed, never the demo ones) of every pilot ward. The site list has no history: it says where
+    construction is mapped now, not when each site was active, so on past hours this input only tells the model
+    which wind directions carry today's mapped sites towards a station. Sites outside both wards are not listed.
+    None when no site is within reach of any station: the input would be zero everywhere and say nothing."""
+    sites = db.read_frame(conn, "select lat, lon, area_m2 from sites where active and not demo")
+    if sites.empty:
+        return None
+    st = db.read_frame(conn, "select id, lat, lon from stations where id = any(%s)", (station_ids,))
+    tables = forecast.upwind_site_area(st, sites)
+    return tables if any(t.any() for t in tables.values()) else None
+
+
+def forecast_inputs(conn, ward_id: str, station_ids: list[str]) -> tuple[dict, dict]:
+    """The forecast's optional inputs (keyword arguments for forecast.train) and a record of which are on.
+    CAMS: when stored (issue #32). The festival calendar and upwind sites (issue #55): only when the ward's
+    latest real-data comparison (`backtest --compare-inputs`) found the input does not make the back-test worse."""
+    cm = cams_features(conn, ward_id, station_ids)
+    ev = conn.execute("""select id, metrics->'change' from backtests where ward_id=%s and kind='inputs' and data_mode='live'
+                          order by created_at desc limit 1""", (ward_id,)).fetchone()
+    change = (ev[1] or {}) if ev else {}
+    festival = bool(change.get("festival", {}).get("on"))
+    up = upwind_tables(conn, station_ids) if change.get("upwind_sites", {}).get("on") else None
+    return ({"cams": cm, "festival": festival, "upwind": up},
+            {"cams": cm is not None, "festival": festival, "upwind_sites": up is not None, "evidence": ev[0] if ev else None})
 
 
 def station_signatures(conn, ward_id: str, rd: pd.DataFrame, t0: pd.Timestamp) -> dict:
@@ -621,23 +765,59 @@ def compare_cams(conn, settings: Settings, days: int = 30) -> dict:
     return {"id": row[0], "data_mode": mode, "origins": r0.origins, "metrics": metrics}
 
 
+def compare_inputs(conn, settings: Settings, days: int = 60) -> dict:
+    """Issue #55: back-test the same window with the inputs runs use, then adding the festival calendar, then
+    adding upwind construction sites; store each variant and its change. Runs follow the latest real-data one."""
+    wx, use, is_real = _backtest_inputs(conn, settings)
+    stations = sorted(use["station_id"].unique())
+    cm = cams_features(conn, settings.ward_id, stations)
+    up = upwind_tables(conn, stations)
+    end = use["ts"].max().floor("D")
+    start = end - pd.Timedelta(days=days)
+    variants = {"without": {}, "festival": {"festival": True}, **({"upwind_sites": {"upwind": up}} if up is not None else {})}
+    runs = {name: bt.run(use[["station_id", "ts", "pm10"]], wx, start, end, settings.forecast_hours, 24,
+                         settings.exceed_threshold, cams=cm, **kw) for name, kw in variants.items()}
+    base = runs["without"]
+    change = {k: bt.change(base.metrics, base.daily, r.metrics, r.daily) for k, r in runs.items() if k != "without"}
+    wx_used = wx[(wx["ts"] >= use["ts"].min()) & (wx["ts"] <= end)]
+    mode = ("live" if not wx_used["synthetic"].any() else "mixed") if is_real else "synthetic"
+    note = (f"Same window and model, CAMS {'on' if cm is not None else 'off'} as in runs, adding one input at a time. "
+            "An input stays on only if the hourly error does not rise and neither exceedance F1 falls. "
+            + ("Upwind sites: today's mapped sites, applied to every past hour, since the site list has no dates. "
+               if up is not None else "No real construction site is mapped within 3 km of a station, so upwind sites were not tried. ")
+            + base.note)
+    row = conn.execute(
+        """insert into backtests (ward_id, kind, data_mode, stations, train_end, test_end, origins, metrics, daily, note)
+           values (%s,'inputs',%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
+        (settings.ward_id, mode, base.stations, base.train_end.to_pydatetime(), base.test_end.to_pydatetime(), base.origins,
+         json.dumps({**{k: r.metrics for k, r in runs.items()}, "change": change}),
+         json.dumps({k: r.daily for k, r in runs.items()}), note)).fetchone()
+    conn.commit()
+    return {"id": row[0], "data_mode": mode, "origins": base.origins, "change": change,
+            "metrics": {k: r.metrics for k, r in runs.items()}, "daily": {k: r.daily for k, r in runs.items()}}
+
+
 def backtest(conn, settings: Settings, days: int = 60) -> dict:
-    """Back-test the forecast over the last `days` days of data (F3). Uses only real station readings
-    when there are any, so the report's numbers are real; otherwise synthetic, and labelled so."""
+    """Back-test the forecast over the last `days` days of data (F3), with the inputs runs use. Uses only real
+    station readings when there are any, so the report's numbers are real; otherwise synthetic, and labelled so."""
     wx, use, is_real = _backtest_inputs(conn, settings)
     end = use["ts"].max().floor("D")
     start = end - pd.Timedelta(days=days)
-    res = bt.run(use[["station_id", "ts", "pm10"]], wx, start, end, settings.horizon_hours, 24, settings.exceed_threshold)
+    inputs, used = forecast_inputs(conn, settings.ward_id, sorted(use["station_id"].unique()))
+    res = bt.run(use[["station_id", "ts", "pm10"]], wx, start, end, settings.forecast_hours, 24, settings.exceed_threshold,
+                 **inputs)
     wx_used = wx[(wx["ts"] >= use["ts"].min()) & (wx["ts"] <= end)]
     mode = ("live" if not wx_used["synthetic"].any() else "mixed") if is_real else "synthetic"
+    on = [label for k, label in (("cams", "CAMS"), ("festival", "festival calendar"), ("upwind_sites", "upwind sites")) if used[k]]
+    note = f"{res.note} Inputs as in runs: {', '.join(on) if on else 'station history and weather only'}."
     row = conn.execute(
-        """insert into backtests (ward_id, data_mode, stations, train_end, test_end, origins, metrics, spike_day, note)
-           values (%s,%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
+        """insert into backtests (ward_id, data_mode, stations, train_end, test_end, origins, metrics, spike_day, daily, note)
+           values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
         (settings.ward_id, mode, res.stations, res.train_end.to_pydatetime(), res.test_end.to_pydatetime(), res.origins,
-         json.dumps(res.metrics), json.dumps(res.spike_day) if res.spike_day else None, res.note)).fetchone()
+         json.dumps(res.metrics), json.dumps(res.spike_day) if res.spike_day else None, json.dumps(res.daily), note)).fetchone()
     conn.commit()
-    return {"id": row[0], "data_mode": mode, "stations": res.stations, "origins": res.origins,
-            "metrics": res.metrics, "spike_day": res.spike_day}
+    return {"id": row[0], "data_mode": mode, "stations": res.stations, "origins": res.origins, "inputs": used,
+            "metrics": res.metrics, "daily": res.daily, "spike_day": res.spike_day}
 
 
 def discover_sites(conn, settings: Settings, months_back: int = 12) -> dict:

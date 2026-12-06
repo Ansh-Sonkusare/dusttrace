@@ -1,6 +1,9 @@
 """Database integration tests. They need TEST_DATABASE_URL (Postgres + PostGIS) and skip without it."""
 
+import json
+
 import numpy as np
+import psycopg
 import pytest
 import pandas as pd
 
@@ -25,7 +28,7 @@ def test_synthetic_pipeline_end_to_end(conn, settings):
     assert one(conn, "select id from latest_run")[0] == out["run_id"]
 
     h = settings.horizon_hours
-    assert one(conn, "select count(*) from forecasts where run_id=%s and station_id='ward'", (out["run_id"],))[0] == h
+    assert one(conn, "select count(*) from forecasts where run_id=%s and station_id='ward'", (out["run_id"],))[0] == 72
     assert one(conn, "select count(distinct station_id) from forecasts where run_id=%s", (out["run_id"],))[0] == 4
     assert one(conn, "select count(*) from safe_windows where run_id=%s", (out["run_id"],))[0] == 6 * h
     assert one(conn, "select count(*) from plumes where run_id=%s", (out["run_id"],))[0] == 6 * h
@@ -99,6 +102,50 @@ def test_run_audits_every_site_sensor(conn, settings):
     assert one(conn, "select bool_and(synthetic), count(*) > 0 from site_readings") == (True, True)
     bench = out["metrics"]["audit"]
     assert bench["precision"] >= 0.9 and bench["recall"] >= 0.85
+    assert set(bench["methods"]) == {"rules", "forest", "both"} and bench["n"] == 50
+    assert set(bench["methods"]["forest"]["detected"]) == {"none", "flatline", "dropout", "too_clean", "drift", "rh_bias"}
+    names = {r[0]: r[1] for r in conn.execute("select id, name from stations").fetchall()}
+    st = bench["stations"]
+    assert st and all(names[k] == v["name"] for k, v in st.items()) and sum(v["sensors"] for v in st.values()) == 50
+    assert all(v["measured"] + v["next_station"] + v["interpolated"] == v["hours"] == 168 for v in st.values())
+    assert bench["synthetic_ambient"] is True  # a synthetic run says so
+    assert bench["nodes"] == []
+
+
+def test_the_forest_compares_with_dusttrace_nodes_when_the_ward_has_them(conn, settings):
+    pipeline.ingest(conn, settings, mode="synthetic", days=60)
+    hours = pd.date_range(end=pipeline.now_hour(), periods=24 * 8, freq="h", tz="UTC")
+    _node_with_hours(conn, "node-marol", 19.117, 72.879, pipeline.now_hour(), {h: 70.0 for h in hours})
+    assert pipeline.run(conn, settings)["metrics"]["audit"]["nodes"] == ["node-marol"]
+
+
+def test_run_gives_simulated_sensors_a_calibration_date_and_names_their_station(conn, settings):
+    pipeline.ingest(conn, settings, mode="synthetic", days=60)
+    out = pipeline.run(conn, settings)
+    rows = conn.execute("""select n.calibrated_on, a.checks from site_sensors n
+                             join sensor_audits a on a.sensor_id = n.id and a.run_id=%s""", (out["run_id"],)).fetchall()
+    issued = pd.Timestamp(out["issued_at"]).date()
+    assert rows and all(0 <= (issued - r[0]).days < 30 for r in rows)  # monthly, on schedule
+    stations = {r[0] for r in conn.execute("select name from stations").fetchall()}
+    assert all(r[1]["neighbour"]["station"] in stations and r[1]["calibration"]["ok"] for r in rows)
+    assert all(r[1]["calibration"]["on"] == r[0].isoformat() for r in rows)  # the run keeps the date it used
+
+
+def test_only_a_recent_scene_up_to_the_audited_week_counts_as_active(conn, settings):
+    pipeline.ingest(conn, settings, mode="synthetic", days=60)
+    now = pipeline.now_hour()
+    for site, d in (("A", now - pd.Timedelta(days=10)),    # recent: counts
+                    ("B", now - pd.Timedelta(days=200)),   # found today, but an old scene
+                    ("C", now + pd.Timedelta(days=5)),     # after the audited week
+                    ("E", now)):                           # today: the id has no time, so it may be after the hour
+        conn.execute("""insert into site_candidates (ward_id, scene_before, scene_after, lat, lon, area_m2, site_id)
+                        values ('K-East', 'S2B_43QBV_20250101_0_L2A', %s, 19.1, 72.86, 9000, %s)""",
+                     (f"S2B_43QBV_{d:%Y%m%d}_0_L2A", site))
+    conn.commit()
+    out = pipeline.run(conn, settings)
+    checks = dict(conn.execute("select site_id, checks from sensor_audits where run_id=%s", (out["run_id"],)).fetchall())
+    assert checks["A"]["work_signature"]["imagery"] == f"{now - pd.Timedelta(days=10):%Y-%m-%d}"
+    assert all(checks[s]["work_signature"]["imagery"] is None for s in "BCE")
 
 
 def test_run_ranks_every_site_for_inspection(conn, settings):
@@ -222,6 +269,46 @@ def test_run_scores_every_site_and_counts_citizen_reports(conn, settings):
     assert float(rank_c[0]) > 0
 
 
+def test_an_officer_verdict_moves_the_dust_score_and_the_priority(conn, settings):
+    pipeline.ingest(conn, settings, mode="synthetic", days=60)
+    ids = [r[0] for r in conn.execute(
+        """insert into citizen_reports (site_id, ward_id, kind, lat, lon) values
+           ('C', 'K-East', 'dry_excavation', 19.11, 72.87), ('C', 'K-East', 'other', null, null) returning id""").fetchall()]
+    conn.commit()
+    score = lambda run: one(conn, "select inputs, components from dust_scores where run_id=%s and site_id='C'", (run["run_id"],))
+    priority = lambda run: float(one(conn, "select components->>'reports' from inspection_rank where run_id=%s and site_id='C'",
+                                     (run["run_id"],))[0])
+    before = pipeline.run(conn, settings)
+    assert score(before)[0]["verified_reports"] == 0 and score(before)[1]["reports"] == 15
+    conn.execute("update citizen_reports set status='verified' where id=%s", (ids[0],))
+    conn.execute("update citizen_reports set status='rejected' where id=%s", (ids[1],))
+    conn.commit()
+    after = pipeline.run(conn, settings)
+    assert score(after)[0]["verified_reports"] == 1 and score(after)[1]["reports"] == 10
+    assert priority(after) == pytest.approx(priority(before) / 2)  # two reports counted, now one
+
+
+def test_a_report_with_no_site_needs_a_place_and_its_photo_goes_with_it(conn):
+    with pytest.raises(psycopg.errors.CheckViolation):
+        conn.execute("insert into citizen_reports (ward_id, kind) values ('K-East', 'other')")
+    conn.rollback()
+    rid = one(conn, """insert into citizen_reports (ward_id, kind, lat, lon, accuracy_m)
+                       values ('K-East', 'other', 19.11, 72.87, 12) returning id""")[0]
+    conn.execute("insert into report_photos (report_id, jpeg, width, height) values (%s, %s, 64, 48)", (rid, b"\xff\xd8\xff\xd9"))
+    conn.commit()
+    assert one(conn, "select label, label_confidence, label_model from report_photos where report_id=%s", (rid,)) == (None, None, None)
+    assert "C" in db.site_signals(conn, "K-East")
+    conn.execute("delete from citizen_reports where id=%s", (rid,))
+    assert one(conn, "select count(*) from report_photos")[0] == 0
+
+
+def test_older_reports_get_their_site_s_ward(conn):
+    conn.execute("insert into citizen_reports (site_id, kind) values ('C', 'other')")
+    conn.commit()
+    db.migrate(conn)
+    assert one(conn, "select ward_id from citizen_reports where site_id='C'")[0] == "K-East"
+
+
 def test_accepted_plans_count_as_windows_followed(conn, settings):
     pipeline.ingest(conn, settings, mode="synthetic", days=60)
     out = pipeline.run(conn, settings)
@@ -255,6 +342,85 @@ def test_backtest_is_stored_and_labelled(conn, settings):
     assert row[0] == "synthetic"          # no real readings in this database
     assert row[1] >= 7 and "1-24" in row[2] and row[3]
 
+
+
+def test_run_forecasts_72_hours_and_stores_daily_exceedance_but_windows_stay_48(conn, settings):
+    pipeline.ingest(conn, settings, mode="synthetic", days=60)
+    out = pipeline.run(conn, settings)
+    rid, t0 = out["run_id"], pd.Timestamp(out["issued_at"])
+    per = conn.execute("select station_id, count(*), max(ts) from forecasts where run_id=%s group by station_id", (rid,)).fetchall()
+    assert len(per) == 4 and all(n == 72 and mx == t0 + pd.Timedelta(hours=72) for _, n, mx in per)
+    assert one(conn, "select max(ts) from safe_windows where run_id=%s", (rid,))[0] == t0 + pd.Timedelta(hours=48)
+    assert one(conn, "select max(ts) from plumes where run_id=%s", (rid,))[0] == t0 + pd.Timedelta(hours=48)
+    days = conn.execute("""select station_id, day, starts_at, ends_at, p_exceed from forecast_daily where run_id=%s
+                            order by station_id, day""", (rid,)).fetchall()
+    assert {r[0] for r in days} == {r[0] for r in per} and len(days) == 4 * 3
+    assert all(0 <= r[4] <= 1 for r in days)
+    assert [(r[1], r[2], r[3]) for r in days if r[0] == "ward"] == [
+        (d, t0 + pd.Timedelta(hours=24 * d - 23), t0 + pd.Timedelta(hours=24 * d)) for d in (1, 2, 3)]
+    assert [d["day"] for d in out["ward_days"]] == [1, 2, 3]
+    assert out["metrics"]["forecast_inputs"] == {"cams": False, "festival": False, "upwind_sites": False, "evidence": None}
+
+
+def test_the_forecast_stops_where_the_weather_forecast_does(conn, settings):
+    pipeline.ingest(conn, settings, mode="synthetic", days=60)
+    t0 = one(conn, "select max(ts) from readings")[0]
+    conn.execute("delete from weather_hourly where ts > %s", (t0 + pd.Timedelta(hours=60),))
+    conn.commit()
+    out = pipeline.run(conn, settings)
+    assert pd.Timestamp(out["issued_at"]) == t0
+    assert one(conn, "select count(*), max(ts) from forecasts where run_id=%s and station_id='ward'",
+               (out["run_id"],)) == (60, t0 + pd.Timedelta(hours=60))
+    assert out["metrics"]["weather_hours"] == 60 and out["metrics"]["forecast_hours"] == 72
+    assert [d["day"] for d in out["ward_days"]] == [1, 2]  # day 3 would have 12 of its 24 hours of weather
+
+
+def test_backtest_scores_49_to_72_hours_and_the_daily_calls(conn, settings):
+    pipeline.ingest(conn, settings, mode="synthetic", days=90)
+    out = pipeline.backtest(conn, settings, days=10)
+    m, daily, note = one(conn, "select metrics, daily, note from backtests where id=%s", (out["id"],))
+    assert set(m) == {"1-24", "25-48", "49-72"} and set(daily) == {"ward", "stations", "window"}
+    assert set(daily["ward"]) == {"1", "2", "3"} and daily["ward"]["3"]["n"] == out["origins"]
+    assert "exceed_days" in daily["stations"]["1"] and "Inputs as in runs" in note
+
+
+def _osm_site_near_chakala(conn):
+    db.upsert_sites(conn, [{"id": "osm-way-202", "name": "Andheri works", "activity": "excavation", "lat": 19.1150,
+                            "lon": 72.8622, "area_m2": 30000, "source": "osm"}], "K-East")
+    conn.commit()
+
+
+def test_compare_inputs_stores_each_input_and_runs_follow_only_real_evidence(conn, settings):
+    pipeline.ingest(conn, settings, mode="synthetic", days=90)
+    _osm_site_near_chakala(conn)
+    out = pipeline.compare_inputs(conn, settings, days=4)
+    kind, mode, m, daily = one(conn, "select kind, data_mode, metrics, daily from backtests where id=%s", (out["id"],))
+    assert kind == "inputs" and mode == "synthetic"
+    assert set(m) == {"without", "festival", "upwind_sites", "change"} and set(daily) == {"without", "festival", "upwind_sites"}
+    assert set(m["change"]) == {"festival", "upwind_sites"} and {"mae", "f1_hourly", "f1_daily", "on"} <= set(m["change"]["festival"])
+    assert m["without"]["1-24"]["n"] == m["festival"]["1-24"]["n"] == m["upwind_sites"]["1-24"]["n"]
+    # synthetic evidence never switches an input on
+    assert pipeline.run(conn, settings)["metrics"]["forecast_inputs"]["evidence"] is None
+
+    real = {"festival": {"mae": -0.2, "f1_hourly": 0.01, "f1_daily": 0.0, "on": True},
+            "upwind_sites": {"mae": 0.3, "f1_hourly": 0.0, "f1_daily": -0.02, "on": False}}
+    ev = conn.execute("""insert into backtests (ward_id, kind, data_mode, train_end, test_end, origins, metrics)
+                         values ('K-East', 'inputs', 'live', now(), now(), 30, %s) returning id""",
+                      (json.dumps({"change": real}),)).fetchone()[0]
+    conn.commit()
+    out = pipeline.run(conn, settings)
+    assert out["metrics"]["forecast_inputs"] == {"cams": False, "festival": True, "upwind_sites": False, "evidence": ev}
+    assert one(conn, "select model from runs where id=%s", (out["run_id"],))[0] == "lightgbm-direct-v1+festival"
+
+
+def test_upwind_sites_use_real_sites_only(conn, settings):
+    assert pipeline.upwind_tables(conn, ["seed-chakala"]) is None  # only the demo sites A-F so far
+    db.upsert_sites(conn, [{"id": "osm-way-303", "name": "Far works", "activity": "structure", "lat": 19.2000,
+                            "lon": 72.9500, "area_m2": 50000, "source": "osm"}], "K-East")
+    assert pipeline.upwind_tables(conn, ["seed-chakala"]) is None  # 13 km away: nothing upwind of any station
+    _osm_site_near_chakala(conn)
+    t = pipeline.upwind_tables(conn, ["seed-chakala"])["seed-chakala"]
+    assert t[0] == pytest.approx(3.0) and t[180] == 0  # 3 ha about 530 m north of the station
 
 
 def test_backtest_uses_only_real_stations_when_there_are_some(conn, settings):
@@ -650,3 +816,329 @@ def test_a_node_without_history_does_not_take_the_verdict_from_a_station(conn, s
     conn.commit()                              # 0.5 km downwind, no readings yet
     assert pipeline.verify_actions(conn, "K-East", now)["drop"] == 1
     assert one(conn, "select station_id, node_id from verifications where action_id=%s", (aid,)) == ("openaq-11", None)
+
+
+# Issue #56: D8, D9 and D10 on measured station data.
+WORKS = {"id": "osm-way-101", "name": "Metro works", "activity": "excavation", "lat": 19.1172, "lon": 72.8561,
+         "area_m2": 9000, "source": "osm", "demo": False}
+
+
+def _background_stations(conn, ts):
+    """Two real stations 5-6 km away at 60 µg/m³: the rest of the network a local exceedance must stand above."""
+    for sid, lat, lon in (("openaq-24", 19.085, 72.84), ("openaq-25", 19.16, 72.92)):
+        db.upsert_station(conn, {"id": sid, "name": sid, "source": "openaq", "lat": lat, "lon": lon}, "K-East")
+        db.write_readings(conn, pd.DataFrame({"station_id": sid, "ts": ts, "pm10": 60.0, "pm25": 24.0}), synthetic=False)
+
+
+def _works_upwind_of_a_station(conn, days_ago, ratio=0.2, synthetic=False):
+    """A real OSM site 300 m west of a real station under a measured westerly, so its plume adds 20-40 µg/m³
+    there. The station's PM10 sits at 60 (PM2.5/PM10 0.4) except one hour on each of `days_ago`, when it reads
+    140 with PM2.5/PM10 `ratio`."""
+    db.upsert_sites(conn, [WORKS], "K-East")
+    db.upsert_station(conn, {"id": "openaq-21", "name": "East of the works", "source": "openaq",
+                             "lat": 19.1172, "lon": 72.8590}, "K-East")
+    now = pipeline.now_hour()
+    ts = pd.date_range(end=now, periods=24 * 40, freq="h", tz="UTC")
+    wx = pd.DataFrame({"ts": ts[-24 * 9:], "wind_speed": 3.0, "wind_dir": 270.0, "blh": 600.0, "temp": 30.0,
+                       "rh": 60.0, "precip": 0.0})
+    db.write_weather(conn, "K-East", wx, now, synthetic=False)
+    pm10, pm25 = pd.Series(60.0, index=ts), pd.Series(24.0, index=ts)
+    for d in days_ago:
+        t = now - pd.Timedelta(days=d, hours=2)
+        pm10[t], pm25[t] = 140.0, 140.0 * ratio
+    db.write_readings(conn, pd.DataFrame({"station_id": "openaq-21", "ts": ts, "pm10": pm10.to_numpy(),
+                                          "pm25": pm25.to_numpy()}), synthetic=synthetic)
+    _background_stations(conn, ts)
+    conn.commit()
+    return now
+
+
+def _report(conn, site="osm-way-101", ago="1 day"):
+    conn.execute("insert into citizen_reports (site_id, kind, at) values (%s, 'dry_excavation', now() - %s::interval)",
+                 (site, ago))
+    conn.commit()
+
+
+def test_d8_three_days_of_measured_exceedances_downwind_propose_a_notice_to_the_officer(conn, settings):
+    pipeline.ingest(conn, settings, mode="synthetic", days=60)
+    _works_upwind_of_a_station(conn, days_ago=[1, 3, 5])
+    _report(conn)  # D1: a second, independent signal
+    out = pipeline.run(conn, settings)
+    ev = one(conn, "select metrics->'evidence'->'osm-way-101' from runs where id=%s", (out["run_id"],))[0]
+    assert ev["exceedances_7d"] == 3 and ev["non_construction"] is False and len(ev["days"]) == 3
+    hours = [h for d in ev["days"].values() for h in d["hours"]]  # the station hours and winds behind each day
+    assert {(h["station"], h["pm10"], h["background"], h["wind_dir"], h["wind_speed"]) for h in hours} == \
+        {("East of the works", 140.0, 60.0, 270, 3.0)}
+    # What the Cases page lists: the ward's open cases with their actions; a proposed one gets Approve / Decline.
+    rows = conn.execute("""select c.state, a.route, a.rule, a.status, a.reason from cases c join sites s on s.id = c.site_id
+                             join case_actions a on a.case_id = c.id
+                            where c.closed_at is null and s.ward_id='K-East' and c.site_id='osm-way-101'
+                              and a.phase='final' and a.action='ISSUE_NOTICE'""").fetchall()
+    assert len(rows) == 1
+    state, route, rule, status, reason = rows[0]
+    assert (state, route, rule, status) == ("APPROVAL_ROUTING", "L1", "D8", "proposed")
+    assert "on 3 days in 7" in reason and "East of the works 140 µg/m³ against 60 µg/m³ at the other stations" in reason
+    assert "from this site's plume" in reason and "wind from 270° at 3.0 m/s" in reason
+    assert "station attribution" in one(conn, "select signals from cases where site_id='osm-way-101' and closed_at is null")[0]
+
+
+def test_city_wide_haze_is_not_attributed_to_a_site(conn, settings):
+    now = _works_upwind_of_a_station(conn, days_ago=[1, 3, 5])
+    sites = db.read_sites(conn, "K-East")
+    ev, _ = pipeline.rule_evidence(conn, "K-East", sites, now, db.site_signals(conn, "K-East"))
+    assert ev["osm-way-101"]["exceedances_7d"] == 3 and ev["osm-way-101"]["exceedance_days"][0]["background"] == 60.0
+    # The same three hours, but the whole network was as high: regional haze, nothing local to attribute.
+    hazy = [(now - pd.Timedelta(days=d, hours=2)).to_pydatetime() for d in (1, 3, 5)]
+    conn.execute("update readings set pm10 = 140 where station_id in ('openaq-24', 'openaq-25') and ts = any(%s)", (hazy,))
+    conn.commit()
+    ev, _ = pipeline.rule_evidence(conn, "K-East", sites, now, db.site_signals(conn, "K-East"))
+    assert ev["osm-way-101"]["exceedances_7d"] == 0
+
+
+def test_d8_two_days_of_measured_exceedances_are_not_enough(conn, settings):
+    pipeline.ingest(conn, settings, mode="synthetic", days=60)
+    _works_upwind_of_a_station(conn, days_ago=[1, 3])
+    _report(conn)
+    pipeline.run(conn, settings)
+    assert not conn.execute("""select 1 from case_actions a join cases c on c.id = a.case_id
+                                where c.site_id='osm-way-101' and a.action='ISSUE_NOTICE'""").fetchall()
+    assert "repeat_exceedance" not in one(conn, "select triggers from cases where site_id='osm-way-101' and closed_at is null")[0]
+
+
+def test_d8_never_counts_synthetic_or_cams_filled_hours(conn, settings):
+    pipeline.ingest(conn, settings, mode="synthetic", days=60)
+    _works_upwind_of_a_station(conn, days_ago=[1, 3, 5], synthetic=True)  # the same spikes, but synthetic
+    # A real station beside it whose feed stopped 4 days ago; CAMS since then corrects to about 300 µg/m³.
+    db.upsert_station(conn, {"id": "openaq-22", "name": "Stale beside it", "source": "openaq",
+                             "lat": 19.1172, "lon": 72.8590}, "K-East")
+    now = pipeline.now_hour()
+    ts = pd.date_range(end=now, periods=24 * 70, freq="h", tz="UTC")
+    truth = pd.Series(np.where(ts > now - pd.Timedelta(hours=96), 300.0, 60.0 + 10 * np.sin(np.arange(len(ts)) / 24 * 2 * np.pi)), index=ts)
+    real = truth[ts <= now - pd.Timedelta(hours=96)]
+    db.write_readings(conn, pd.DataFrame({"station_id": "openaq-22", "ts": real.index, "pm10": real.to_numpy(),
+                                          "pm25": real.to_numpy() * 0.4}), synthetic=False)
+    db.write_cams(conn, pd.DataFrame({"station_id": "openaq-22", "ts": ts, "pm10": truth.to_numpy() * 0.6, "pm25": None}))
+    _report(conn)
+    conn.commit()
+    out = pipeline.run(conn, settings)
+    assert out["metrics"]["filled"]["stations"] == 1  # the stale station was filled, far above 100 ...
+    triggers = one(conn, "select triggers from cases where site_id='osm-way-101' and closed_at is null")[0]
+    assert "repeat_exceedance" not in triggers        # ... and neither kind of hour counted
+    sites = db.read_sites(conn, "K-East")
+    ev, att = pipeline.rule_evidence(conn, "K-East", sites, now, db.site_signals(conn, "K-East"))
+    assert ev["osm-way-101"]["exceedances_7d"] == 0 and att["osm-way-101"] == []
+
+
+def test_d10_pm25_carried_exceedances_are_referred_and_the_case_closes_once_approved(conn, settings):
+    from dusttrace import agent
+    pipeline.ingest(conn, settings, mode="synthetic", days=60)
+    _works_upwind_of_a_station(conn, days_ago=[1, 3, 5], ratio=0.75)  # PM2.5 carried every spike: combustion
+    _report(conn)
+    pipeline.run(conn, settings)
+    acts = _case_actions(conn, "osm-way-101")
+    assert acts[("REFER_NON_CONSTRUCTION", "D10")] == "proposed"
+    assert not {a for a, _ in acts} & (agent.SITE_ACTIONS | agent.ENFORCEMENT_FROM_CAUSE)
+    reason = one(conn, """select a.reason from case_actions a join cases c on c.id = a.case_id where c.site_id='osm-way-101'
+                           and a.action='REFER_NON_CONSTRUCTION'""")[0]
+    assert "PM2.5 carried the PM10 spikes on 3 of the 3 days" in reason and "East of the works" in reason
+
+    conn.execute("""update case_actions set status='approved', decided_by='test', decided_at=now()
+                     where action='REFER_NON_CONSTRUCTION'""")
+    conn.commit()
+    pipeline.run(conn, settings)
+    closed = one(conn, """select c.id, c.state, c.closed_at is not null from cases c where c.site_id='osm-way-101'""")
+    assert closed[1:] == ("DONE", True)
+    close = one(conn, "select route, rule, status from case_actions where case_id=%s and action='CLOSE_NO_ACTION'", (closed[0],))
+    assert close == ("auto", "D10", "done")
+    pipeline.run(conn, settings)  # still referred: no new case is opened for the site
+    assert one(conn, "select count(*) from cases where site_id='osm-way-101'")[0] == 1
+
+
+def test_a_verified_drop_is_recorded_as_close_no_action(conn, settings):
+    now = pipeline.now_hour()
+    cid, _ = _case_with_mist(conn, now - pd.Timedelta(hours=8))
+    _downwind_station(conn, now, during=55.0)
+    pipeline.verify_actions(conn, "K-East", now)
+    row = one(conn, "select route, rule, status, reason from case_actions where case_id=%s and action='CLOSE_NO_ACTION'", (cid,))
+    assert row[:3] == ("auto", "verified drop", "done") and row[3].startswith("Verified: PM10 at East of A")
+
+
+def _accepted_avoid_hour(conn, site, hour, accepted=True):
+    """A run issued 2 h before `hour` gave `site` an Avoid window at `hour`; its manager accepted the plan an hour before."""
+    run_id = db.create_run(conn, "K-East", (hour - pd.Timedelta(hours=2)).to_pydatetime(), "live", "test", {})
+    conn.execute("insert into safe_windows (run_id, site_id, ts, status, reason) values (%s,%s,%s,'avoid','test')",
+                 (run_id, site, hour.to_pydatetime()))
+    if accepted:
+        conn.execute("insert into plan_acceptances (site_id, run_id, avoid_hours, accepted_at) values (%s,%s,1,%s)",
+                     (site, run_id, (hour - pd.Timedelta(hours=1)).to_pydatetime()))
+
+
+def test_d8_a_window_counts_as_ignored_only_on_measured_evidence_at_the_gate(conn, settings):
+    now = pipeline.now_hour()
+    day = lambda k: now.normalize() - pd.Timedelta(days=k) + pd.Timedelta(hours=5)  # 10:30 IST, k days ago
+    db.add_node(conn, {"id": "node-gate-a", "name": "Gate of A", "host_kind": "site_gate", "site_id": "A",
+                       "lat": 19.1172, "lon": 72.8565}, "K-East")
+    db.upsert_station(conn, {"id": "openaq-23", "name": "Ambient", "source": "openaq", "lat": 19.11, "lon": 72.87}, "K-East")
+    gate, ambient = {}, {}
+    for k in (1, 2, 3, 4, 5):
+        _accepted_avoid_hour(conn, "A", day(k), accepted=(k != 4))
+        gate[day(k)], ambient[day(k)] = 200.0, 60.0
+    gate[day(3)] = 100.0           # under twice the ambient: followed
+    del ambient[day(5)]            # no measured ambient that hour: no evidence, so not ignored
+    _accepted_avoid_hour(conn, "B", day(1))  # B has no gate node: silence is not evidence
+    with conn.cursor() as cur:
+        cur.executemany("""insert into node_readings (node_id, ts, pm25_raw, pm10_raw, rh, pm25_corrected, pm10_corrected)
+                           values ('node-gate-a', %s, %s, %s, 0, %s, %s)""",
+                        [(t.to_pydatetime(), v * 0.4, v, v * 0.4, v) for t, v in gate.items()])
+        cur.executemany("insert into readings (station_id, ts, pm10, synthetic) values ('openaq-23', %s, %s, false)",
+                        [(t.to_pydatetime(), v) for t, v in ambient.items()])
+    conn.commit()
+    # Day 1 and day 2 count; day 3 was under 2x, day 4's plan wasn't accepted, day 5 has no ambient.
+    assert db.ignored_windows(conn, "K-East", now) == {"A": 2}
+    assert db.ignored_windows(conn, "K-East", day(2)) == {"A": 1}  # nothing after now is visible
+    ev, _ = pipeline.rule_evidence(conn, "K-East", db.read_sites(conn, "K-East"), now, db.site_signals(conn, "K-East"))
+    assert ev["A"]["ignored_windows"] == 2 and ev["B"]["ignored_windows"] == 0
+
+
+def test_replay_sees_nothing_after_its_as_of_hour_and_writes_nothing(conn, settings):
+    now = _works_upwind_of_a_station(conn, days_ago=[1, 3, 5])
+    _report(conn, ago="1 day")
+    before = one(conn, "select count(*) from cases")[0]
+    past = pipeline.replay_rules(conn, settings, now - pd.Timedelta(days=2))
+    site = next(s for s in past["sites"] if s["site_id"] == "osm-way-101")
+    assert site["exceedance_days"] == 2 and all(h["ts"] <= now - pd.Timedelta(days=2) for h in site["hours"])
+    assert "citizen reports" not in site["signals"] and not any(a["action"] == "ISSUE_NOTICE" for a in site["actions"])
+    today = next(s for s in pipeline.replay_rules(conn, settings, now)["sites"] if s["site_id"] == "osm-way-101")
+    assert today["exceedance_days"] == 3
+    assert {"action": "ISSUE_NOTICE", "route": "L1", "rule": "D8", "status": "proposed"}.items() <= \
+        next(a for a in today["actions"] if a["action"] == "ISSUE_NOTICE").items()
+    assert one(conn, "select count(*) from cases")[0] == before
+
+
+def test_d9_stop_work_is_proposed_to_l2_with_a_confirmed_violation_d8_and_a_school_exposed(conn, settings):
+    pipeline.ingest(conn, settings, mode="synthetic", days=60)
+    now = _works_upwind_of_a_station(conn, days_ago=[1, 3, 5])
+    rid = one(conn, "select id from receptors where kind='school' limit 1")[0]
+    hot_hour = now - pd.Timedelta(hours=1)
+    _node_with_hours(conn, "node-at-school", 19.11, 72.86, now, {hot_hour: 150.0}, receptor_id=rid)
+    _past_exposure(conn, "osm-way-101", rid, hot_hour, issued=now - pd.Timedelta(hours=5))
+    pipeline.run(conn, settings)
+    first = _case_actions(conn, "osm-way-101")
+    # The school's node and the station both tie the dust to the site through the wind alone: no notice yet.
+    assert ("RECOMMEND_STOP_WORK", "D9") not in first and ("ISSUE_NOTICE", "D8") not in first
+    conn.execute("insert into inspections (site_id, outcome, note, officer) values ('osm-way-101','violation','dry cutting','test')")
+    conn.commit()
+    pipeline.run(conn, settings)
+    acts = _case_actions(conn, "osm-way-101")
+    assert acts[("ISSUE_NOTICE", "D8")] == "proposed" and acts[("RECOMMEND_STOP_WORK", "D9")] == "proposed"
+    stop = one(conn, """select a.route from case_actions a join cases c on c.id = a.case_id
+                         where c.site_id='osm-way-101' and a.action='RECOMMEND_STOP_WORK' and a.phase='final'""")
+    assert stop[0] == "L2"
+    assert "node_at_school_or_hospital" in one(conn, "select triggers from cases where site_id='osm-way-101' and closed_at is null")[0]
+
+
+def _pin_forecast_weather(conn):
+    """Calm easterly air at 06:00 and 20:00-22:00 IST (site A's plume onto the school west of it: Avoid) and a westerly
+    breeze otherwise, so the run has Avoid hours with better hours the same day whatever the synthetic weather."""
+    calm = "extract(hour from ts at time zone 'Asia/Kolkata') in (6, 20, 21)"
+    conn.execute(f"""update weather_hourly set precip = 0, wind_dir = case when {calm} then 73 else 270 end,
+                       wind_speed = case when {calm} then 1.2 else 4 end, blh = case when {calm} then 200 else 1200 end
+                     where ward_id = 'K-East' and ts > now() - interval '3 hours'""")
+    conn.commit()
+
+
+def test_run_stores_exposure_avoided_per_site_and_for_the_ward(conn, settings):
+    pipeline.ingest(conn, settings, mode="synthetic", days=60)
+    _pin_forecast_weather(conn)
+    rid = pipeline.run(conn, settings)["run_id"]
+    rows = {r[0]: r[1:] for r in conn.execute(
+        """select site_id, without_plan, with_plan, avoided, avoided_pct, without_15, with_15, avoided_15, avoided_15_pct,
+                  moved_hours, stuck_hours, without_ward from exposure_avoided where run_id=%s""", (rid,)).fetchall()}
+    assert sorted(rows) == list("ABCDEF")
+    allowed = "extract(epoch from ({} at time zone 'Asia/Kolkata')::time) / 3600 between 6 and 21"  # ends by 22:00
+    # The 15 µg/m³ figure by hand from the exposures rows: people x µg/m³ added, over the hours 06:00-22:00 IST.
+    by_hand = dict(conn.execute(
+        f"""select s.id, coalesce(sum(r.population * e.conc::float8) filter (where {allowed.format('e.ts')}), 0)
+              from sites s left join exposures e on e.site_id = s.id and e.run_id = %s
+              left join receptors r on r.id = e.receptor_id where s.ward_id = 'K-East' group by s.id""", (rid,)).fetchall())
+    per_hour = {r[0]: r[1:] for r in conn.execute(
+        f"""select site_id, sum(person_exposure::float8) filter (where {allowed.format('ts')}),
+                   sum(avoided::float8), sum(avoided_15::float8),
+                   count(*) filter (where status = 'avoid' and {allowed.format('ts')}),
+                   sum(person_exposure_ward::float8) filter (where {allowed.format('ts')})
+              from safe_windows where run_id=%s group by site_id""", (rid,)).fetchall()}
+    for sid, (wo, wi, av, pct, wo15, wi15, av15, pct15, moved, stuck, wo_ward) in rows.items():
+        hour_wo, hour_av, hour_av15, avoid_hours, hour_wo_ward = per_hour[sid]
+        assert wo_ward == pytest.approx(hour_wo_ward, rel=1e-4, abs=5) and 0 <= wo_ward <= wo + 1  # inside the boundary
+        assert wo15 == pytest.approx(float(by_hand[sid]), rel=1e-4, abs=1)
+        assert wo == pytest.approx(hour_wo, rel=1e-4, abs=5) and wo >= wo15 - 1  # faint dust adds to the rows
+        assert av >= 0 and av15 >= 0 and wi == pytest.approx(wo - av, abs=1) and wi15 == pytest.approx(wo15 - av15, abs=1)
+        assert av == pytest.approx(hour_av, rel=1e-4, abs=5) and av15 == pytest.approx(hour_av15, rel=1e-4, abs=5)
+        assert moved + stuck == avoid_hours
+        if avoid_hours == 0:
+            assert av == av15 == 0
+        if wo:
+            assert pct == pytest.approx(100 * av / wo, abs=0.01)
+    # Each moved hour names an open hour of the same IST day, lower on both counts, and its gain is what it keeps off.
+    moves = conn.execute(
+        """select (w.ts at time zone 'Asia/Kolkata')::date = (d.ts at time zone 'Asia/Kolkata')::date, d.status,
+                  w.person_exposure - d.person_exposure, w.avoided, w.person_exposure_15 - d.person_exposure_15, w.avoided_15
+             from safe_windows w join safe_windows d on d.run_id = w.run_id and d.site_id = w.site_id and d.ts = w.move_to
+            where w.run_id=%s""", (rid,)).fetchall()
+    assert len(moves) == sum(r[8] for r in rows.values()) > 0
+    for same_day, status, gain, avoided, gain15, avoided15 in moves:
+        assert same_day and status != "avoid" and gain > 0 and gain15 > 0
+        assert avoided == pytest.approx(gain, rel=1e-3, abs=1) and avoided15 == pytest.approx(gain15, rel=1e-3, abs=1)
+    assert one(conn, "select count(*) from safe_windows where run_id=%s and move_to is not null and status <> 'avoid'",
+               (rid,))[0] == 0
+    ward = one(conn, """select sites, avoided, demo_sites, demo_avoided, accepted_plans, accepted_avoided
+                          from exposure_avoided_ward where run_id=%s""", (rid,))
+    assert ward[:2] == (0, 0)  # the seed's sites are all demo: kept out of the ward total, and counted apart
+    assert ward[2] == 6 and ward[3] == pytest.approx(sum(r[2] for r in rows.values()), abs=1)
+    assert ward[4:] == (0, 0)
+
+
+def test_the_ward_view_counts_what_accepted_plans_keep_off_people(conn, settings):
+    pipeline.ingest(conn, settings, mode="synthetic", days=60)
+    _pin_forecast_weather(conn)
+    rid = pipeline.run(conn, settings)["run_id"]
+    site, first = one(conn, """select site_id, min(ts) from safe_windows where run_id=%s and move_to is not null
+                                group by site_id order by 2, 1 limit 1""", (rid,))
+    other = one(conn, "select min(site_id) from safe_windows where run_id=%s and move_to is not null and site_id <> %s",
+                (rid, site))[0]
+    conn.execute("update sites set demo = false where id = %s", (site,))  # a real site; the rest stay demo
+    ward = "select sites, avoided, accepted_plans, accepted_sites, accepted_avoided from exposure_avoided_ward where run_id=%s"
+    assert one(conn, ward, (rid,))[0] == 1 and one(conn, ward, (rid,))[2:] == (0, 0, 0)
+    assert one(conn, "select without_ward from exposure_avoided_ward where run_id=%s", (rid,))[0] == pytest.approx(
+        one(conn, "select without_ward from exposure_avoided where run_id=%s and site_id=%s", (rid, site))[0])
+
+    # The manager accepts the plan an hour before the site's first moved hour.
+    at = first - pd.Timedelta(hours=1)
+    conn.execute("insert into plan_acceptances (site_id, run_id, avoid_hours, accepted_at) values (%s,%s,1,%s)",
+                 (site, rid, at))
+    issued = one(conn, "select issued_at from runs where id=%s", (rid,))[0]
+    kept = one(conn, """select sum(avoided::float8) from safe_windows where run_id=%s and site_id=%s and move_to >= %s
+                          and ts >= %s and ts <= %s""", (rid, site, at, at, issued + pd.Timedelta(hours=24)))[0]
+    assert kept > 0 and one(conn, ward, (rid,))[2:4] == (1, 1)
+    assert one(conn, ward, (rid,))[4] == pytest.approx(kept, rel=1e-6)
+    # Accepting again later takes over the hours after it; nothing is counted twice.
+    conn.execute("insert into plan_acceptances (site_id, run_id, avoid_hours, accepted_at) values (%s,%s,1,%s)",
+                 (site, rid, at + pd.Timedelta(minutes=30)))
+    assert one(conn, ward, (rid,))[4] == pytest.approx(kept, rel=1e-6)
+    # A demo site's accepted plan stays out of the ward figure.
+    if other:
+        conn.execute("insert into plan_acceptances (site_id, run_id, avoid_hours, accepted_at) values (%s,%s,1,%s)",
+                     (other, rid, issued))
+        assert one(conn, ward, (rid,))[3:] == (1, pytest.approx(kept, rel=1e-6))
+    conn.rollback()
+
+
+def test_forecast_rain_reaches_the_windows_through_the_run(conn, settings):
+    pipeline.ingest(conn, settings, mode="synthetic", days=60)
+    conn.execute("update weather_hourly set precip = 3 where ward_id = 'K-East' and ts > now() - interval '3 hours'")
+    conn.commit()
+    rid = pipeline.run(conn, settings)["run_id"]
+    rows = conn.execute("select status, reason, person_exposure from safe_windows where run_id=%s", (rid,)).fetchall()
+    assert rows and all(s != "avoid" and "rain (3.0 mm) keeps the dust down" in r and pe == 0 for s, r, pe in rows)
+    assert one(conn, "select count(*) from exposures where run_id=%s", (rid,))[0] == 0
+    assert one(conn, "select max(avoided) from exposure_avoided where run_id=%s", (rid,))[0] == 0

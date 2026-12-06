@@ -1,5 +1,8 @@
 import { q, ward } from "./db";
+import type { AuditBench } from "./audit";
 import { nodeStatus } from "./node";
+import { groupReports, PLACE_DAYS, type Place } from "./places";
+import type { DayRow, InputChange } from "./forecastDays";
 import type { StationPmRow } from "./stationPm";
 
 export type Status = "go" | "caution" | "avoid";
@@ -19,10 +22,13 @@ export interface Run {
     holdout_rows?: number;
     train_rows?: number;
     stations?: string[];
-    audit?: { n: number; precision: number; recall: number; detected?: Record<string, number> };
+    audit?: AuditBench;
     newest_real_reading?: string | null;
     filled?: { stations: number; hours: number; corrections?: Record<string, { slope: number; intercept: number; mae: number; hours: number }> };
     inputs?: { hours: number; real: number; filled: number; synthetic: number };
+    forecast_hours?: number;
+    weather_hours?: number;
+    forecast_inputs?: { cams: boolean; festival: boolean; upwind_sites: boolean; evidence: number | null };
   };
 }
 
@@ -36,8 +42,14 @@ export type TrustBand = "trusted" | "check" | "untrusted";
 export interface Audit {
   site_id: string; sensor_id: string; score: number; band: TrustBand; reasons: string[];
   vendor: string | null; has_relay: boolean; simulated: boolean; injected_fault: string | null;
+  calibrated_on: string | null; station: string | null; imagery: string | null;
 }
-export interface WindowRow { site_id: string; ts: string; status: Status; exposed_people: number; sensitive_hit: boolean; reason: string }
+export interface WindowRow {
+  site_id: string; ts: string; status: Status; exposed_people: number; sensitive_hit: boolean; reason: string;
+  // person·µg/m³ this hour, all dust and at receptors given 15 µg/m³ or more; where an Avoid hour's work moves and
+  // what that keeps off people
+  person_exposure: number; person_exposure_15: number; move_to: string | null; avoided: number; avoided_15: number;
+}
 export interface PlumeRow { site_id: string; ts: string; geojson: string | null; max_conc: number }
 export interface WxRow { ts: string; wind_speed: number; wind_dir: number; blh: number }
 
@@ -61,6 +73,13 @@ export async function getWardForecast(runId: number): Promise<FcPoint[]> {
     [runId],
   );
   return r.map((p) => ({ ...p, ts: iso(p.ts) }));
+}
+
+// P(24 h mean PM10 > 100) for days 1-3 of the run, per station and for the ward (PRD F3).
+export async function getForecastDays(runId: number): Promise<DayRow[]> {
+  const r = await q<DayRow>(
+    "select station_id, day, starts_at, ends_at, p_exceed from forecast_daily where run_id=$1 order by station_id, day", [runId]);
+  return r.map((d) => ({ ...d, starts_at: iso(d.starts_at), ends_at: iso(d.ends_at) }));
 }
 
 export async function getStationPeaks(runId: number) {
@@ -117,11 +136,76 @@ export async function getStations(ids?: string[]): Promise<Station[]> {
 
 export async function getWindows(runId: number, siteId?: string): Promise<WindowRow[]> {
   const r = await q<WindowRow>(
-    `select site_id, ts, status, exposed_people, sensitive_hit, reason from safe_windows
+    `select site_id, ts, status, exposed_people, sensitive_hit, reason, person_exposure, person_exposure_15, move_to,
+            avoided, avoided_15 from safe_windows
       where run_id=$1 and ($2::text is null or site_id=$2) order by site_id, ts`,
     [runId, siteId ?? null],
   );
-  return r.map((w) => ({ ...w, ts: iso(w.ts) }));
+  return r.map((w) => ({ ...w, ts: iso(w.ts), move_to: w.move_to ? iso(w.move_to) : null }));
+}
+
+export interface SiteExposure {
+  site_id: string; name: string; demo: boolean; without_plan: number; with_plan: number; avoided: number; avoided_pct: number | null;
+  without_15: number; avoided_15: number; avoided_15_pct: number | null; moved_hours: number; stuck_hours: number;
+}
+
+// Person-exposure avoided per site for a run (F7), the most avoidable first.
+export async function getExposureAvoided(runId: number, siteId?: string): Promise<SiteExposure[]> {
+  return q<SiteExposure>(
+    `select e.site_id, s.name, s.demo, e.without_plan, e.with_plan, e.avoided, e.avoided_pct, e.without_15, e.avoided_15,
+            e.avoided_15_pct, e.moved_hours, e.stuck_hours
+       from exposure_avoided e join sites s on s.id = e.site_id
+      where e.run_id=$1 and ($2::text is null or e.site_id=$2) order by e.avoided desc, e.site_id`,
+    [runId, siteId ?? null],
+  );
+}
+
+// Ward totals for a run's real sites, demo sites apart, and what plans accepted from it keep off people
+// (view exposure_avoided_ward, migration 0024).
+export interface WardExposure {
+  sites: number; without_plan: number; with_plan: number; avoided: number; avoided_pct: number | null;
+  without_15: number; avoided_15: number; avoided_15_pct: number | null; sites_with_avoid: number;
+  moved_hours: number; stuck_hours: number; demo_sites: number; demo_avoided: number;
+  accepted_plans: number; accepted_sites: number; accepted_avoided: number; accepted_avoided_15: number;
+  without_ward: number; avoided_ward: number; avoided_ward_pct: number | null; // people inside the ward's boundary
+}
+
+export async function getWardExposure(runId: number): Promise<WardExposure | null> {
+  const r = await q<WardExposure>("select * from exposure_avoided_ward where run_id=$1", [runId]);
+  return r[0] ?? null;
+}
+
+// What the plans real sites accepted from runs issued in the last `days` days keep off people, if followed.
+export async function getAcceptedAvoided(days = 7): Promise<{ avoided: number; avoided_15: number; plans: number }> {
+  const r = await q<{ avoided: number; avoided_15: number; plans: number }>(
+    `select coalesce(sum(accepted_avoided), 0)::float as avoided, coalesce(sum(accepted_avoided_15), 0)::float as avoided_15,
+            coalesce(sum(accepted_plans), 0)::int as plans
+       from exposure_avoided_ward where ward_id=$1 and issued_at > now() - make_interval(days => $2)`,
+    [await ward(), days],
+  );
+  return r[0] ?? { avoided: 0, avoided_15: 0, plans: 0 };
+}
+
+// Person-exposure at real sites over the last `days` days, as forecast at the time: each site hour from the latest
+// run issued before it that worked the metric out. Without the plans, and what following every plan would have
+// kept off people.
+type PastExposure = { without: number; avoided: number; without_15: number; avoided_15: number; hours: number };
+export async function getPastExposure(days = 7): Promise<PastExposure> {
+  const r = await q<PastExposure>(
+    `with inforce as (
+       select distinct on (w.site_id, w.ts) w.ts, w.person_exposure, w.avoided, w.person_exposure_15, w.avoided_15
+         from safe_windows w join runs r on r.id = w.run_id join sites s on s.id = w.site_id
+        where r.ward_id=$1 and not s.demo and exists (select 1 from exposure_avoided x where x.run_id = r.id)
+          and r.issued_at > now() - make_interval(days => $2 + 2) and r.issued_at < w.ts
+          and w.ts > now() - make_interval(days => $2) and w.ts <= now()
+        order by w.site_id, w.ts, r.issued_at desc, r.id desc)
+     select coalesce(sum(person_exposure) filter (where extract(epoch from (ts at time zone 'Asia/Kolkata')::time) / 3600 between 6 and 21), 0)::float as without,
+            coalesce(sum(avoided), 0)::float as avoided,
+            coalesce(sum(person_exposure_15) filter (where extract(epoch from (ts at time zone 'Asia/Kolkata')::time) / 3600 between 6 and 21), 0)::float as without_15,
+            coalesce(sum(avoided_15), 0)::float as avoided_15, count(distinct ts)::int as hours from inforce`,
+    [await ward(), days],
+  );
+  return r[0] ?? { without: 0, avoided: 0, without_15: 0, avoided_15: 0, hours: 0 };
 }
 
 export async function getPlumes(runId: number): Promise<PlumeRow[]> {
@@ -153,7 +237,9 @@ export async function getSiteExposures(runId: number, siteId: string) {
 // Sensor trust (F1) from the run's audit, one row per site that has a sensor.
 export async function getAudits(runId: number, siteId?: string): Promise<Audit[]> {
   return q<Audit>(
-    `select a.site_id, a.sensor_id, a.score, a.band, a.reasons, n.vendor, n.has_relay, n.simulated, n.injected_fault
+    `select a.site_id, a.sensor_id, a.score, a.band, a.reasons, n.vendor, n.has_relay, n.simulated, n.injected_fault,
+            a.checks->'calibration'->>'on' as calibrated_on, a.checks->'neighbour'->>'station' as station,
+            to_char((a.checks->'work_signature'->>'imagery')::date, 'FMDD Mon YYYY') as imagery
        from sensor_audits a join site_sensors n on n.id = a.sensor_id
       where a.run_id=$1 and ($2::text is null or a.site_id=$2) order by a.site_id`,
     [runId, siteId ?? null],
@@ -262,14 +348,58 @@ export async function getStationPm(siteId: string): Promise<StationPmRow[]> {
   return rows.map((r) => ({ ...r, measured_ts: r.measured_ts && iso(r.measured_ts), filled_ts: r.filled_ts && iso(r.filled_ts) }));
 }
 
-export async function countReports(ipHash: string, siteId: string): Promise<{ lastHour: number; sameSiteToday: number }> {
+// Reports from one device: in the last hour, and today for the same site (or for places with no site).
+export async function countReports(ipHash: string, siteId: string | null): Promise<{ lastHour: number; sameSiteToday: number }> {
   const r = await q<{ last_hour: number; same_site: number }>(
     `select count(*) filter (where at > now() - interval '1 hour')::int as last_hour,
-            count(*) filter (where site_id=$2 and at > now() - interval '1 day')::int as same_site
+            count(*) filter (where site_id is not distinct from $2)::int as same_site
        from citizen_reports where ip_hash=$1 and at > now() - interval '1 day'`,
     [ipHash, siteId],
   );
   return { lastHour: r[0]?.last_hour ?? 0, sameSiteToday: r[0]?.same_site ?? 0 };
+}
+
+// The pilot ward a position falls in (its real boundary, else its box), or null outside them all.
+export async function wardAt(lat: number, lon: number): Promise<string | null> {
+  const r = await q<{ id: string }>(
+    `select id from wards where case when boundary is not null
+        then st_contains(st_setsrid(st_geomfromgeojson(boundary::text), 4326), st_setsrid(st_makepoint($2, $1), 4326))
+        else $2 between bbox[1] and bbox[3] and $1 between bbox[2] and bbox[4] end
+      order by id limit 1`, [lat, lon]);
+  return r[0]?.id ?? null;
+}
+
+export interface CitizenReport {
+  id: number; kind: string; note: string | null; status: "new" | "verified" | "rejected"; at: string; reviewed_at: string | null;
+  site_id: string | null; site_name: string | null; lat: number | null; lon: number | null; accuracy_m: number | null;
+  photo: { width: number; height: number } | null;
+}
+
+// Residents' reports in the ward: the new ones waiting on an officer, or the latest decided ones.
+export async function getReports(status: "new" | "reviewed", limit = 50): Promise<CitizenReport[]> {
+  const r = await q<CitizenReport>(
+    `select c.id::int, c.kind, c.note, c.status, c.at, c.reviewed_at, c.site_id, s.name as site_name, c.lat, c.lon, c.accuracy_m,
+            case when p.report_id is null then null else json_build_object('width', p.width, 'height', p.height) end as photo
+       from citizen_reports c left join sites s on s.id = c.site_id left join report_photos p on p.report_id = c.id
+      where c.ward_id=$1 and (case when $2 = 'new' then c.status = 'new' else c.status <> 'new' end)
+      order by coalesce(c.reviewed_at, c.at) desc, c.id desc limit $3`,
+    [await ward(), status, limit]);
+  return r.map((x) => ({ ...x, at: iso(x.at), reviewed_at: x.reviewed_at ? iso(x.reviewed_at) : null }));
+}
+
+// Places residents reported where no site is registered: not-rejected reports from the last 7 days, grouped.
+export async function getReportedPlaces(wardId?: string): Promise<Place[]> {
+  const r = await q<{ id: number; lat: number; lon: number; at: string; kind: string; photo: boolean }>(
+    `select c.id::int, c.lat, c.lon, c.at, c.kind, exists (select 1 from report_photos p where p.report_id = c.id) as photo
+       from citizen_reports c
+      where c.ward_id=$1 and c.site_id is null and c.status <> 'rejected' and c.at > now() - make_interval(days => $2)`,
+    [wardId ?? await ward(), PLACE_DAYS]);
+  return groupReports(r.map((x) => ({ ...x, at: iso(x.at) })));
+}
+
+export async function getPhoto(reportId: string): Promise<Buffer | null> {
+  const r = await q<{ jpeg: Buffer }>("select jpeg from report_photos where report_id=$1", [reportId]);
+  return r[0]?.jpeg ?? null;
 }
 
 export async function getLastAcceptance(siteId: string): Promise<{ accepted_at: string; run_id: number | null } | null> {
@@ -300,8 +430,7 @@ export async function getKpis(run: Run): Promise<import("./kpi").KpiRaw> {
        (select count(*)::int from sensor_audits where run_id=$1 and band='untrusted') as untrusted,
        (select count(*)::int from case_actions a join cases c on c.id = a.case_id
           where c.closed_at is null and a.phase='final' and a.status='proposed') as decisions,
-       (select count(*)::int from citizen_reports cr join sites s on s.id = cr.site_id
-          where s.ward_id=$3 and cr.status='new') as reports`,
+       (select count(*)::int from citizen_reports cr where cr.ward_id=$3 and cr.status='new') as reports`,
     [run.id, run.issued_at, await ward()],
   );
   const x = r[0];
@@ -309,18 +438,33 @@ export async function getKpis(run: Run): Promise<import("./kpi").KpiRaw> {
            decisions: x.decisions, new_reports: x.reports };
 }
 
-type BtBucket = { n: number; mae_model: number; mae_persistence: number; f1_exceed_model: number; f1_exceed_persistence: number; coverage_10_90: number; exceed_rate: number };
+// F1 is null when the window measured nothing above 100 and nothing was called.
+type BtBucket = { n: number; mae_model: number; mae_persistence: number; f1_exceed_model: number | null; f1_exceed_persistence: number | null; coverage_10_90: number; exceed_rate: number };
+export type BtDay = { n: number; exceed_days: number; hits: number; misses: number; false_alarms: number; f1_model: number | null; f1_persistence: number | null; brier: number };
 export interface Backtest {
   id: number; created_at: string; data_mode: string; stations: string[]; train_end: string; test_end: string; origins: number;
   metrics: Record<string, BtBucket>;
+  daily: { ward?: Record<string, BtDay>; stations?: Record<string, BtDay>;
+           window?: { ward_days: number; ward_exceed_days: number; station_days: number; station_exceed_days: number } } | null;
   spike_day: { day: string; actual_mean: number; issued_at: string | null; lead_hours?: number; forecast_mean?: number; p_exceed_max?: number; flagged?: boolean } | null;
   note: string | null;
 }
 
 export async function getLatestBacktest(kind: "standard" | "outage_replay" = "standard"): Promise<Backtest | null> {
   const r = await q<Backtest>(
-    `select id, created_at, data_mode, stations, train_end, test_end, origins, metrics, spike_day, note
+    `select id, created_at, data_mode, stations, train_end, test_end, origins, metrics, spike_day, daily, note
        from backtests where ward_id=$1 and kind=$2 order by created_at desc limit 1`, [await ward(), kind]);
+  return r[0] ? { ...r[0], created_at: iso(r[0].created_at), train_end: iso(r[0].train_end), test_end: iso(r[0].test_end) } : null;
+}
+
+export interface InputTrial { id: number; created_at: string; data_mode: string; origins: number; train_end: string; test_end: string;
+  change: Partial<Record<string, InputChange>>; note: string | null }
+
+// The trial runs follow: the latest on real data (`backtest --compare-inputs`, issue #55), else the latest of any kind.
+export async function getInputTrial(): Promise<InputTrial | null> {
+  const r = await q<InputTrial>(
+    `select id, created_at, data_mode, origins, train_end, test_end, coalesce(metrics->'change', '{}'::jsonb) as change, note
+       from backtests where ward_id=$1 and kind='inputs' order by data_mode = 'live' desc, created_at desc limit 1`, [await ward()]);
   return r[0] ? { ...r[0], created_at: iso(r[0].created_at), train_end: iso(r[0].train_end), test_end: iso(r[0].test_end) } : null;
 }
 

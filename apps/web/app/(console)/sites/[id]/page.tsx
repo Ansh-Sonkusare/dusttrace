@@ -6,9 +6,11 @@ import WindowStrip from "@/components/WindowStrip";
 import NoRun from "@/components/Empty";
 import TrustPill from "@/components/TrustPill";
 import { planSecret, signSite } from "@/lib/plan";
-import { getAudits, getDustScores, getLatestRun, getSite, getSiteExposures, getWard, getWindows } from "@/lib/queries";
+import { calibrationNote } from "@/lib/audit";
+import { getAudits, getDustScores, getExposureAvoided, getLatestRun, getSite, getSiteExposures, getWard, getWindows } from "@/lib/queries";
+import { EXPOSURE_DEFINITION, fmtExposure, moveText } from "@/lib/exposure";
 import { spans } from "@/lib/mapHours";
-import { ACTIVITY_LABEL, dayHour, FAULT_LABEL, hhmm, istHour, SCORE_BAND, STATUS_LABEL, TRUST_TONE } from "@/lib/format";
+import { ACTIVITY_LABEL, dayHour, FAULT_LABEL, hhmm, istHour, SCORE_BAND, spanText, STATUS_LABEL, TRUST_TONE } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
@@ -19,7 +21,7 @@ export default async function SitePage({ params }: { params: Promise<{ id: strin
   const [ward, run, site] = await Promise.all([getWard(), getLatestRun(), getSite(id)]);
   if (!site) notFound();
   if (!ward || !run) return (<><TopBar ward={ward} run={run} /><main className="view"><NoRun /></main></>);
-  const [rows, exposures, audits, scores] = await Promise.all([getWindows(run.id, id), getSiteExposures(run.id, id), getAudits(run.id, id), getDustScores(run.id, id)]);
+  const [rows, exposures, audits, scores, [ex]] = await Promise.all([getWindows(run.id, id), getSiteExposures(run.id, id), getAudits(run.id, id), getDustScores(run.id, id), getExposureAvoided(run.id, id)]);
   const audit = audits[0];
   const dust = scores[0];
   const day = rows.filter((r) => { const h = istHour(r.ts); return h >= 8 && h < 20; });
@@ -34,7 +36,7 @@ export default async function SitePage({ params }: { params: Promise<{ id: strin
         <div>
           <p className="small"><Link href="/sites" className="muted">Sites</Link></p>
           <h1>{siteLabel(site.id, site.name)}</h1>
-          <p className="lede">{ACTIVITY_LABEL[site.activity] ?? site.activity}, about {Math.round(site.area_m2).toLocaleString("en-IN")} m² active{site.developer ? `, ${site.developer}` : ""}.{site.demo ? " Demo site for the prototype." : site.source === "osm" ? " Mapped in OpenStreetMap; its monitor feed is not connected yet." : site.source === "satellite" ? " Found from Sentinel-2 and confirmed by an officer; its monitor feed is not connected yet." : ""}</p>
+          <p className="lede">{ACTIVITY_LABEL[site.activity] ?? site.activity}, about {Math.round(site.area_m2).toLocaleString("en-IN")} m² active{site.developer ? `, ${site.developer}` : ""}.{site.demo ? " Demo site for the prototype." : site.source === "osm" ? " Mapped in OpenStreetMap; its monitor feed is not connected yet." : site.source === "satellite" ? " Found from Sentinel-2 and confirmed by an officer; its monitor feed is not connected yet." : site.source === "citizen" ? " Reported by residents and confirmed by an officer. Its size is not measured yet, so it is planned at the default area; its monitor feed is not connected." : ""}</p>
         </div>
         <section className="panel">
           <div className="ph"><h2>Next 48 hours</h2><span className="meta">Hover a cell for the reason</span></div>
@@ -50,12 +52,19 @@ export default async function SitePage({ params }: { params: Promise<{ id: strin
                     <li key={s.from} className="item">
                       <span className="bar" style={{ background: `var(--${s.status})` }} />
                       <div>
-                        <div className="hd"><b>{STATUS_LABEL[s.status]}</b> {dayHour(s.from)}–{end(s.to)}</div>
+                        <div className="hd"><b>{STATUS_LABEL[s.status]}</b> {spanText(s.from, s.to)}</div>
                         <p>{s.rows.reduce((a, b) => (b.exposed_people > a.exposed_people ? b : a)).reason}</p>
+                        {s.status === "avoid" && <p style={{ color: "var(--text)" }}>{moveText(s)}</p>}
                       </div>
                     </li>
                   ))}
                 </ul>
+              )}
+              {ex && ex.without_plan > 0 && (
+                <>
+                  <p className="small" style={{ margin: "12px 0 0" }}>Following the plan keeps <b className="tab">{fmtExposure(ex.avoided)}</b> of <span className="tab">{fmtExposure(ex.without_plan)}</span> person·µg/m³·h ({Math.round(ex.avoided_pct ?? 0)}%) of this site&apos;s dust off people over the 48 h; {Math.round(ex.avoided_15_pct ?? 0)}% where it adds 15 µg/m³ or more.{ex.stuck_hours > 0 ? ` ${ex.stuck_hours} Avoid ${ex.stuck_hours === 1 ? "hour has" : "hours have"} no better hour that day.` : ""}</p>
+                  <p className="small muted" style={{ margin: "6px 0 0" }}>{EXPOSURE_DEFINITION}</p>
+                </>
               )}
             </div>
           </section>
@@ -86,7 +95,8 @@ export default async function SitePage({ params }: { params: Promise<{ id: strin
                 {!audit ? <p className="small muted">No dust monitor registered. An active site without one is added to the inspection list (D6).</p> : (
                   <>
                     <p className="small muted">{audit.vendor ?? "Unknown make"}{audit.has_relay ? ", can switch misting remotely" : ""}. {audit.simulated ? `Simulated from real ambient data; injected fault: ${FAULT_LABEL[audit.injected_fault ?? "none"] ?? audit.injected_fault}.` : "Live feed."}</p>
-                    {audit.reasons.length === 0 ? <p className="small">All six checks passed: it reads above the stations while the site works, tracks the wind, and holds calibration.</p> : (
+                    <p className="small muted">Compared with {audit.station ?? "the nearest station"}. {calibrationNote(audit)} {audit.imagery ? `Sentinel-2 shows the site active (scene of ${audit.imagery}), so it should read higher from 9 am to 6 pm.` : "No Sentinel-2 scene shows the site active, so a missing rise from 9 am to 6 pm isn't counted against the sensor."}</p>
+                    {audit.reasons.length === 0 ? <p className="small">All checks passed: it reads above its nearest station while the site works, tracks the wind, and is calibrated on time.</p> : (
                       <ul className="list">{audit.reasons.map((r) => (
                         <li key={r} className="item"><span className="bar" style={{ background: `var(--${TRUST_TONE[audit.band]})` }} /><div><p style={{ margin: 0 }}>{r}</p></div></li>
                       ))}</ul>
