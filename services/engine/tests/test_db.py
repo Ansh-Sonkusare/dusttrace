@@ -668,6 +668,28 @@ def test_runs_use_the_cams_features_when_cams_is_stored(conn, settings, monkeypa
     assert not one(conn, "select model from runs where id=%s", (out["run_id"],))[0].endswith("+cams")
 
 
+def _cams_comparison(conn, mode, mae_without, mae_with, f1_without=0.9, f1_with=0.9):
+    bucket = lambda mae, f1: {"1-24": {"mae_model": mae, "f1_exceed_model": f1}, "25-48": {"mae_model": mae, "f1_exceed_model": f1}}
+    conn.execute("""insert into backtests (ward_id, kind, data_mode, train_end, test_end, origins, metrics)
+                    values ('K-East', 'cams_feature', %s, now(), now(), 30, %s)""",
+                 (mode, json.dumps({"without": bucket(mae_without, f1_without), "with_cams": bucket(mae_with, f1_with)})))
+    conn.commit()
+
+
+def test_runs_follow_the_latest_real_cams_comparison(conn, settings):
+    # Issue #65: on Sep-Nov real data CAMS raised K-East's 1-24 h error (17.42 -> 18.39 µg/m³). Like the
+    # festival and upwind inputs, CAMS stays on only while the ward's latest real-data comparison says it helps.
+    pipeline.ingest(conn, settings, mode="synthetic", days=60)
+    _real_with_cams(conn, stale_hours=2)
+    model = lambda: one(conn, "select model from runs where id=%s", (pipeline.run(conn, settings)["run_id"],))[0]
+    _cams_comparison(conn, "synthetic", 17.0, 19.0)  # synthetic evidence decides nothing
+    assert model().endswith("+cams")
+    _cams_comparison(conn, "live", 17.42, 18.39, 0.927, 0.924)
+    assert not model().endswith("+cams")
+    _cams_comparison(conn, "live", 10.30, 9.67, 0.57, 0.69)  # the Oct comparison that switched it on
+    assert model().endswith("+cams")
+
+
 def test_an_insufficient_check_is_retried_when_the_feed_backfills(conn, settings):
     now = pipeline.now_hour()
     cid, aid = _case_with_mist(conn, now - pd.Timedelta(hours=8))
