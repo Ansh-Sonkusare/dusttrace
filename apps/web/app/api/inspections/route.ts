@@ -13,7 +13,9 @@ const PHOTO_ERROR: Record<string, string> = {
 
 // An officer's outcome from /officer, sent from the phone's outbox when it has a connection, maybe hours after the
 // tap. The phone's id makes a resend harmless: the first copy is kept and the answer says so (200, not 201). A
-// photo is checked and stripped like a resident's. The outcome links to the site's open case and answers any spot
+// photo is checked and stripped like a resident's. A site of another ward than the one on screen is accepted: the
+// row names the site, so it belongs to the site's own ward. An unknown site, a bad photo or a tap dated outside
+// the last 30 days (lib/officer.ts) is refused with a message the phone keeps showing. The outcome links to the site's open case and answers any spot
 // check the agent asked for, so D7 won't escalate it; the engine reads outcomes on its next run.
 export async function POST(request: NextRequest) {
   const refused = refusal(checkAuth(request.nextUrl.pathname, request.headers.get("authorization"),

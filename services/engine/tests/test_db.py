@@ -290,6 +290,22 @@ def test_an_outcome_resent_from_the_phone_is_stored_once_and_its_photo_goes_with
     assert one(conn, "select count(*) from inspection_photos")[0] == 0
 
 
+def test_an_outcome_logged_at_another_ward_s_site_belongs_to_that_site_s_ward(conn):
+    from dusttrace.config import load_seed
+    db.upsert_seed(conn, load_seed("P-North"))
+    conn.execute("""insert into sites (id, name, activity, lat, lon, ward_id, sensor_status, demo, source)
+                    values ('osm-way-9', 'Construction site', 'excavation', 19.18, 72.84, 'P-North', 'not_connected', false, 'osm')""")
+    # the officer had K-East selected in the console; the outcome still names the P-North site
+    conn.execute("""insert into inspections (site_id, outcome, officer, at, client_id)
+                    values ('osm-way-9', 'violation', 'ward officer', now() - interval '1 hour', '0d8f6a57-3c1e-4b2a-9e7d-5f4c3b2a1908')""")
+    conn.commit()
+    assert db.site_signals(conn, "P-North")["osm-way-9"]["violations"] == 1
+    assert "osm-way-9" not in db.site_signals(conn, "K-East")
+    assert all(s["violations"] == 0 for s in db.site_signals(conn, "K-East").values())
+    assert one(conn, """select s.ward_id from inspections i join sites s on s.id = i.site_id
+                         where i.client_id = '0d8f6a57-3c1e-4b2a-9e7d-5f4c3b2a1908'""")[0] == "P-North"
+
+
 def test_older_reports_get_their_site_s_ward(conn):
     conn.execute("insert into citizen_reports (site_id, kind) values ('C', 'other')")
     conn.commit()

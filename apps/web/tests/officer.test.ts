@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dueStops, routeOrder, parseOutcome } from "../lib/officer";
+import { dueStops, offlineStop, routeOrder, parseOutcome } from "../lib/officer";
 
 describe("route order", () => {
   it("visits the nearest site first, then the nearest from there", () => {
@@ -37,7 +37,7 @@ describe("an outcome sent from the phone", () => {
   const now = new Date("2026-12-06T08:00:00Z");
   const form = (o: Record<string, string>) => {
     const f = new FormData();
-    Object.entries({ client_id: id, ...o }).forEach(([k, v]) => f.set(k, v));
+    Object.entries({ client_id: id, at: "2026-12-06T07:00:00.000Z", ...o }).forEach(([k, v]) => { if (v !== "-") f.set(k, v); });
     return f;
   };
 
@@ -53,21 +53,40 @@ describe("an outcome sent from the phone", () => {
     expect(parseOutcome(form({ site_id: "C", outcome: "compliant", client_id: "1; drop table inspections" }), now).ok).toBe(false);
   });
 
-  it("uses the server's time when the phone's is missing, in the future or more than 7 days old", () => {
-    const at = (t?: string) => {
-      const r = parseOutcome(form({ site_id: "C", outcome: "compliant", ...(t === undefined ? {} : { at: t }) }), now);
-      return r.ok ? r.value.at : null;
+  it("keeps the phone's tap time from 30 days ago to 5 minutes ahead", () => {
+    const at = (t: string) => {
+      const r = parseOutcome(form({ site_id: "C", outcome: "compliant", at: t }), now);
+      return r.ok ? r.value.at : r.error;
     };
-    expect(at()).toBe(now.toISOString());
-    expect(at("yesterday-ish")).toBe(now.toISOString());
-    expect(at("2026-12-06T09:00:00Z")).toBe(now.toISOString());
-    expect(at("2026-11-28T08:00:00Z")).toBe(now.toISOString());
-    expect(at("2026-11-30T08:00:00Z")).toBe("2026-11-30T08:00:00.000Z");
-    expect(at("2026-12-06T08:03:00Z")).toBe(now.toISOString()); // a phone a few minutes fast is not trusted past now
+    expect(at("2026-11-07T08:00:01Z")).toBe("2026-11-07T08:00:01.000Z");   // 29 days 23 h 59 m ago, logged with no signal
+    expect(at("2026-12-06T08:04:00Z")).toBe("2026-12-06T08:04:00.000Z");   // a phone a few minutes fast
+  });
+
+  it("refuses an outcome with no time, or one dated outside that window, and says why in plain words", () => {
+    const refused = (o: Record<string, string>) => {
+      const r = parseOutcome(form({ site_id: "C", outcome: "compliant", ...o }), now);
+      return r.ok ? null : r.error;
+    };
+    expect(refused({ at: "-" })).toMatch(/no time/i);   // not sent at all
+    expect(refused({ at: "yesterday-ish" })).toMatch(/no time/i);
+    expect(refused({ at: "2020-01-01T00:00:00Z" })).toBe(
+      "This outcome is dated 1 Jan 2020, 05:30 IST, more than 30 days ago. Check the phone's date and time, then log it again.");
+    expect(refused({ at: "2026-11-06T07:59:00Z" })).toMatch(/more than 30 days ago/);
+    expect(refused({ at: "2031-01-01T00:00:00Z" })).toBe(
+      "This outcome is dated 1 Jan 2031, 05:30 IST, later than now. Check the phone's date and time, then log it again.");
+    expect(refused({ at: "2026-12-06T08:06:00Z" })).toMatch(/later than now/);
   });
 
   it("caps very long notes", () => {
     const r = parseOutcome(form({ site_id: "C", outcome: "compliant", note: "x".repeat(5000) }), now);
     expect(r.ok && r.value.note.length).toBe(1000);
+  });
+});
+
+describe("the copy of today's stops kept on the phone for no signal", () => {
+  it("carries only what is public about a site: its number in the list, public name and position", () => {
+    const stop = { site_id: "C", label: "C · Redevelopment, Marol", lat: 19.119, lon: 72.883, demo: true,
+      detail: { rank: 1, score: 24, reasons: ["Its dust monitor scores 20/100."], open: ["Add to inspection list (D5)"] } };
+    expect(offlineStop(stop)).toEqual({ site_id: "C", label: "C · Redevelopment, Marol", lat: 19.119, lon: 72.883, demo: true, detail: null });
   });
 });
