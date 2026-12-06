@@ -32,5 +32,6 @@ async function run<T>(mode: IDBTransactionMode, op: (s: IDBObjectStore) => IDBRe
 export const phoneOutbox: Store & { add(w: Waiting): Promise<void> } = {
   add: async (w) => { await run("readwrite", (s) => s.add(w)); },
   all: () => run("readonly", (s) => s.getAll() as IDBRequest<Waiting[]>),
+  put: async (w) => { await run("readwrite", (s) => s.put(w)); },
   remove: async (id) => { await run("readwrite", (s) => s.delete(id)); },
 };

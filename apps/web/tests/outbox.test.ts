@@ -7,7 +7,8 @@ const item = (client_id: string, at: string, photo: ArrayBuffer | null = null): 
 // An in-memory stand-in for the phone's IndexedDB store.
 function memory(items: Waiting[]) {
   const kept = new Map(items.map((w) => [w.client_id, w]));
-  return { kept, all: async () => [...kept.values()], remove: async (id: string) => { kept.delete(id); } };
+  return { kept, all: async () => [...kept.values()], remove: async (id: string) => { kept.delete(id); },
+    put: async (w: Waiting) => { kept.set(w.client_id, w); } };
 }
 
 describe("outcome ids", () => {
@@ -97,12 +98,16 @@ describe("sending what waits on the phone", () => {
     expect(tries).toEqual(["a", "a", "b"]);
   });
 
-  it("drops an outcome the server refuses, says why, and goes on with the rest", async () => {
+  it("keeps an outcome the server refuses on the phone, marked with the reason, never resends it, and goes on with the rest", async () => {
     const store = memory([item("a", "2026-12-06T05:30:00Z"), item("b", "2026-12-06T05:40:00Z")]);
-    const flush = outbox(store, async (w) => (w.client_id === "a" ? { refused: "Pick a site." } : "sent"));
+    const sent: string[] = [];
+    const flush = outbox(store, async (w) => { sent.push(w.client_id); return w.client_id === "a" ? { refused: "Pick a site." } : "sent"; });
     const r = await flush();
     expect(r.sent).toBe(1);
     expect(r.waiting).toBe(0);
     expect(r.refused.map((x) => [x.waiting.client_id, x.message])).toEqual([["a", "Pick a site."]]);
+    expect([...store.kept.values()].map((w) => [w.client_id, w.refused])).toEqual([["a", "Pick a site."]]);
+    expect(await flush()).toEqual({ sent: 0, refused: [], waiting: 0 });
+    expect(sent).toEqual(["a", "b"]);
   });
 });

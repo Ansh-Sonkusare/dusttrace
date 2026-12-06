@@ -13,9 +13,10 @@ export interface Waiting {
   note: string;
   at: string;                  // when the officer tapped (ISO, UTC)
   photo: ArrayBuffer | null;   // JPEG, already shrunk on the phone
+  refused?: string;            // the server's reason for refusing it: kept on the phone, shown, never resent
 }
 
-export interface Store { all(): Promise<Waiting[]>; remove(id: string): Promise<void> }
+export interface Store { all(): Promise<Waiting[]>; put(w: Waiting): Promise<void>; remove(id: string): Promise<void> }
 
 export type Sent = "sent" | "retry" | { refused: string };
 export interface Flushed { sent: number; refused: { waiting: Waiting; message: string }[]; waiting: number }
@@ -44,8 +45,11 @@ export function answer(status: number, message?: string): Sent {
   return "retry";
 }
 
+const pending = async (store: Store) => (await store.all()).filter((w) => !w.refused).sort((a, b) => a.at.localeCompare(b.at));
+
 // Sends what waits, oldest first, one at a time; stops at the first failure to connect. A call while a send is
-// under way joins it, and the outbox is read again before it ends, so nothing is sent twice or left behind.
+// under way joins it, and the outbox is read again before it ends, so nothing is sent twice or left behind. An
+// outcome the server refuses stays on the phone, marked with the reason, until the officer removes it.
 export function outbox(store: Store, send: (w: Waiting) => Promise<Sent>): () => Promise<Flushed> {
   let running: Promise<Flushed> | null = null;
   let again = false;
@@ -54,16 +58,19 @@ export function outbox(store: Store, send: (w: Waiting) => Promise<Sent>): () =>
     const out: Flushed = { sent: 0, refused: [], waiting: 0 };
     do {
       again = false;
-      const queue = (await store.all()).sort((a, b) => a.at.localeCompare(b.at));
-      for (const w of queue) {
+      for (const w of await pending(store)) {
         const r = await send(w).catch((): Sent => "retry");
-        if (r === "retry") return { ...out, waiting: (await store.all()).length };
-        await store.remove(w.client_id);
-        if (r === "sent") out.sent++;
-        else out.refused.push({ waiting: w, message: r.refused });
+        if (r === "retry") return { ...out, waiting: (await pending(store)).length };
+        if (r === "sent") {
+          await store.remove(w.client_id);
+          out.sent++;
+        } else {
+          await store.put({ ...w, refused: r.refused });
+          out.refused.push({ waiting: w, message: r.refused });
+        }
       }
     } while (again);
-    return { ...out, waiting: (await store.all()).length };
+    return { ...out, waiting: (await pending(store)).length };
   }
 
   return () => {
