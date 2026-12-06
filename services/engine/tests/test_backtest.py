@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -98,6 +100,7 @@ def test_replay_takes_each_day_measured_above_100_and_the_forecast_issued_24_to_
 
     assert [d["day"] for d in out["days"]] == ["2026-01-05"] and out["without_forecast"] == ["2026-01-02"]
     assert out["quiet"] == {"days": 3, "flagged": 1}  # 3, 4 and 6 Jan: at or below 100, with a forecast 24-48 h before
+    assert json.loads(json.dumps(out)) == out  # stored as it is (backtests.replays)
     d = out["days"][0]
     assert pd.Timestamp(d["starts_at"]) == begins
     assert pd.Timestamp(d["issued_at"]) == pd.Timestamp("2026-01-03 00:00", tz="UTC") and d["lead_hours"] == 42.5

@@ -206,10 +206,10 @@ def replay_days(actual: pd.Series, issued: dict, start: pd.Timestamp, end: pd.Ti
         hours = pd.date_range(begins.ceil("h"), begins + pd.Timedelta(hours=24), freq="h", tz="UTC", inclusive="left")
         t0 = max((t for t in issued if begins - pd.Timedelta(hours=48) <= t <= begins - pd.Timedelta(hours=24)), default=None)
         fc = issued[t0].reindex(hours) if t0 is not None else None
-        ok = fc is not None and fc["pm10"].notna().sum() >= forecast.MIN_HOURS
+        ok = fc is not None and bool(fc["pm10"].notna().sum() >= forecast.MIN_HOURS)
         if g.mean() <= threshold:
-            quiet["days"] += ok
-            quiet["flagged"] += ok and bool(fc["p_exceed"].max() >= 0.5)
+            quiet["days"] += int(ok)
+            quiet["flagged"] += int(ok and fc["p_exceed"].max() >= 0.5)
             continue
         if not ok:
             without.append(str(day))
