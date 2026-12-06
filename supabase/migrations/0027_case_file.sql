@@ -2,7 +2,7 @@
 -- officer can answer, each case's state history, the trigger detail a decision saw, the top cause behind each fix
 -- check, and the case file itself in the PRD's shape, built here so the console and the engine export the same file.
 
--- F11: a DustTrace Node at a school or hospital reading PM10 above 100 µg/m³ in its latest hour.
+-- F11: a DustTrace Node at a school or hospital reading PM10 above 100 µg/m³ in its last complete hour.
 alter table alerts drop constraint if exists alerts_kind_check;
 alter table alerts add constraint alerts_kind_check check (kind in ('critical', 'action', 'node', 'receptor', 'sensor'));
 alter table alerts add column if not exists node_id text references nodes(id) on delete set null;
@@ -95,7 +95,8 @@ create or replace function case_file(p_case bigint) returns json language sql st
     'case_id', c.code,
     'trigger', json_build_object(
       'type', c.triggers[1],
-      'as_of', dt_ist(coalesce(c.as_of, c.updated_at)),
+      -- decided before as_of was kept: the clock of the case's last run
+      'as_of', dt_ist(coalesce(c.as_of, (select r.issued_at from runs r where r.id = c.last_run_id), c.updated_at)),
       'detail', coalesce(c.trigger_detail ->> c.triggers[1], 'Not recorded: this decision was taken before trigger details were kept.')),
     'site', case when c.demo and length(c.site_id) <= 3 then 'Site ' || c.site_id || ', ' || c.site_name else c.site_name end,
     'cause_hypotheses', coalesce((select json_agg(json_build_object('cause', h->>0, 'p', (h->>1)::numeric) order by o)

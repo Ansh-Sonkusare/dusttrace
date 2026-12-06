@@ -12,10 +12,10 @@ import pandas as pd
 
 from .agent import Decision, SiteContext
 
-# A node alert is PM10 measured above 100 µg/m³ at a school or hospital in the latest hour, so it leads; the others
+# A node alert is PM10 measured above 100 µg/m³ at a school or hospital in the last complete hour, so it leads; the others
 # rest on forecasts, site monitors or audits.
 SEVERITY = ["node", "critical", "action", "receptor", "sensor"]
-NODE_ALERT_PM10 = 100.0  # µg/m³ in a DustTrace Node's latest hour at a school or hospital
+NODE_ALERT_PM10 = 100.0  # µg/m³ in a DustTrace Node's last complete hour at a school or hospital
 
 
 @dataclass
@@ -47,7 +47,7 @@ def site_label(site_id: str, name: str) -> str:
 
 
 def derive(states: list[SiteState], nodes: list[dict] = ()) -> list[Alert]:
-    """`nodes`: each DustTrace Node at a school or hospital with its latest hour (`db.school_node_hours`)."""
+    """`nodes`: each DustTrace Node at a school or hospital with its last complete hour (`db.school_node_hours`)."""
     out: list[Alert] = []
     for n in nodes:
         if n["pm10"] > NODE_ALERT_PM10:  # measured at the place itself, whichever site it came from

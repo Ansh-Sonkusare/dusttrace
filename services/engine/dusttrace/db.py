@@ -116,16 +116,20 @@ def hot_node_sites(conn, ward_id: str, now, hours: int = 6, threshold: float = 1
     return {r[0] for r in rows}
 
 
+NODE_HOUR_MINUTES = 45  # a node sends a reading a minute; like the usual 75% rule for an hourly mean, 45 of 60
+
+
 def school_node_hours(conn, ward_id: str, now) -> list[dict]:
-    """Each active DustTrace Node at a school or hospital with its latest hour of PM10, when that hour is the current
-    or the previous one (a node silent for longer says nothing about now). The place is its receptor, else the node."""
-    rows = conn.execute("""select distinct on (n.id) n.id, n.name, coalesce(r.name, n.name), n.host_kind, h.ts, h.pm10
+    """Each active DustTrace Node at a school or hospital with its PM10 in the last complete hour before `now`, when at
+    least NODE_HOUR_MINUTES of its minute readings arrived: the hour still running, or a few readings, can't stand for
+    the hour. The place is its receptor, else the node."""
+    rows = conn.execute("""select n.id, n.name, coalesce(r.name, n.name), n.host_kind, h.ts, h.pm10
                              from nodes n join node_hourly h on h.node_id = n.id
                              left join receptors r on r.id = n.receptor_id
                             where n.ward_id=%s and n.active and n.host_kind in ('school', 'hospital')
-                              and h.ts <= %s and h.ts >= %s
-                            order by n.id, h.ts desc""",
-                        (ward_id, now.to_pydatetime(), (now - pd.Timedelta(hours=1)).to_pydatetime())).fetchall()
+                              and h.ts = %s and h.minutes >= %s
+                            order by n.id""",
+                        (ward_id, (now - pd.Timedelta(hours=1)).to_pydatetime(), NODE_HOUR_MINUTES)).fetchall()
     return [{"node_id": r[0], "name": r[1], "place": r[2], "host_kind": r[3], "ts": pd.Timestamp(r[4]), "pm10": float(r[5])}
             for r in rows]
 

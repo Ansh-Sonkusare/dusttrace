@@ -711,7 +711,7 @@ def test_a_node_is_provisioned_with_a_one_time_key_stored_only_as_a_hash(conn, s
     assert key2 != key and one(conn, "select key_hash from nodes where id='node-marol-school'")[0] == hashlib.sha256(key2.encode()).hexdigest()
 
 
-def _node_with_hours(conn, node_id, lat, lon, now, pm10_by_hour, receptor_id=None, host_kind="school"):
+def _node_with_hours(conn, node_id, lat, lon, now, pm10_by_hour, receptor_id=None, host_kind="school", minutes=(0, 20, 40)):
     """A node whose minute readings average to the given PM10 per hour (corrected = raw at RH 0)."""
     db.add_node(conn, {"id": node_id, "name": node_id, "host_kind": host_kind, "lat": lat, "lon": lon,
                        "receptor_id": receptor_id}, "K-East")
@@ -720,7 +720,7 @@ def _node_with_hours(conn, node_id, lat, lon, now, pm10_by_hour, receptor_id=Non
             """insert into node_readings (node_id, ts, pm25_raw, pm10_raw, rh, pm25_corrected, pm10_corrected)
                values (%s, %s, %s, %s, 0, %s, %s)""",
             [(node_id, (h + pd.Timedelta(minutes=m)).to_pydatetime(), v * 0.4, v, v * 0.4, v)
-             for h, v in pm10_by_hour.items() for m in (0, 20, 40)])
+             for h, v in pm10_by_hour.items() for m in minutes])
     conn.commit()
 
 
@@ -1111,15 +1111,20 @@ def test_forecast_rain_reaches_the_windows_through_the_run(conn, settings):
 JPEG = bytes.fromhex("ffd8ffd9")  # the console checks the photo; the engine only reads that a reply has one
 
 
-def test_a_school_node_above_100_in_its_latest_hour_is_one_node_alert_and_below_is_none(conn, settings):
+def test_a_school_node_above_100_in_its_last_complete_hour_is_one_node_alert_and_below_is_none(conn, settings):
     pipeline.ingest(conn, settings, mode="synthetic", days=60)
     now = pipeline.now_hour()
-    hour = pd.Timedelta(hours=1)
-    _node_with_hours(conn, "node-hot-school", 19.1125, 72.872, now, {now - hour: 80.0, now: 146.0}, receptor_id="r-school-1")
-    _node_with_hours(conn, "node-cooled-school", 19.1157, 72.8515, now, {now - hour: 180.0, now: 70.0},
-                     receptor_id="r-school-4")  # above 100 an hour ago, below it in its latest hour
-    _node_with_hours(conn, "node-silent-school", 19.115, 72.8895, now, {now - 3 * hour: 170.0}, receptor_id="r-school-2")
-    _node_with_hours(conn, "node-homes", 19.1095, 72.869, now, {now: 160.0}, receptor_id="r-house-1", host_kind="housing")
+    hour, most = pd.Timedelta(hours=1), range(50)  # a node sends a reading a minute; 45 of 60 make a complete hour
+    _node_with_hours(conn, "node-hot-school", 19.1125, 72.872, now, {now - 2 * hour: 80.0, now - hour: 146.0},
+                     receptor_id="r-school-1", minutes=most)
+    _node_with_hours(conn, "node-cooled-school", 19.1157, 72.8515, now, {now - 2 * hour: 180.0, now - hour: 70.0},
+                     receptor_id="r-school-4", minutes=most)  # above 100 earlier, below it in its last complete hour
+    _node_with_hours(conn, "node-sparse-school", 19.115, 72.8895, now, {now - hour: 160.0}, receptor_id="r-school-2",
+                     minutes=range(10))  # 10 minutes of the hour: too few to call the hour
+    _node_with_hours(conn, "node-just-now", 19.1178, 72.8785, now, {now: 170.0}, receptor_id="r-school-5",
+                     minutes=(1,))  # one reading in the hour still running
+    _node_with_hours(conn, "node-homes", 19.1095, 72.869, now, {now - hour: 160.0}, receptor_id="r-house-1",
+                     host_kind="housing", minutes=most)
     out = pipeline.run(conn, settings)
     rows = conn.execute("select node_id, site_id, case_id, title, action from alerts where run_id=%s and kind='node'",
                         (out["run_id"],)).fetchall()
@@ -1247,12 +1252,17 @@ def test_a_fix_check_is_in_the_case_file_and_counted_under_the_case_s_top_cause(
 
 
 def test_cases_from_before_the_state_history_get_it_from_their_own_record(conn):
-    cid = one(conn, """insert into cases (site_id, state, triggers, opened_at, updated_at, stop_reason)
+    from dusttrace import casefile
+    run_id = db.create_run(conn, "K-East", pd.Timestamp("2026-11-23 13:00", tz="UTC").to_pydatetime(), "live", "test", {})
+    cid = one(conn, """insert into cases (site_id, state, triggers, opened_at, updated_at, stop_reason, last_run_id)
                        values ('A', 'AWAITING_EVIDENCE', '{forecast_spike}', now() - interval '5 hours',
-                               now() - interval '2 hours', 'Waiting for the requested evidence.') returning id""")[0]
+                               now() - interval '2 hours', 'Waiting for the requested evidence.', %s) returning id""",
+              (run_id,))[0]
     conn.commit()
     db.migrate(conn)
     rows = conn.execute("select state, at from case_states where case_id=%s order by at, id", (cid,)).fetchall()
     assert [r[0] for r in rows] == ["CASE_OPENED", "AWAITING_EVIDENCE"] and rows[0][1] < rows[1][1]
     db.migrate(conn)  # only once
     assert one(conn, "select count(*) from case_states where case_id=%s", (cid,))[0] == 2
+    # Decided before trigger details were kept: as of its last run's clock, not the time the row was written.
+    assert casefile.export(conn, cid)["trigger"]["as_of"] == "2026-11-23T18:30:00+05:30"
