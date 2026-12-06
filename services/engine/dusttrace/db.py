@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import secrets
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -20,13 +21,44 @@ def connect(url: str) -> psycopg.Connection:
     return psycopg.connect(url, autocommit=False)
 
 
-def migrate(conn: psycopg.Connection) -> list[str]:
-    applied = []
-    for f in sorted(Path(MIGRATIONS).glob("*.sql")):
-        conn.execute(f.read_text(encoding="utf-8"))
-        applied.append(f.name)
-    conn.commit()
-    return applied
+MIGRATE_LOCK = 7_235_101  # any fixed number: every init-db takes the same advisory lock
+MIGRATE_TRIES = 6
+
+
+def migrate(conn: psycopg.Connection, force: bool = False) -> list[str]:
+    """Apply the migrations that are new or changed since they were last applied, in one transaction, and
+    return their names. Every job runs init-db; re-running every file took exclusive table locks each time,
+    which queued behind long reads and blocked every reader behind them. Each file stays safe to re-run
+    (`force` re-applies them all). Jobs that start at once queue on an advisory lock, and a migration that
+    waits on a table lock gives up after 20 s and tries again rather than holding readers up."""
+    files = [(f.name, f.read_text(encoding="utf-8")) for f in sorted(Path(MIGRATIONS).glob("*.sql"))]
+    for attempt in range(1, MIGRATE_TRIES + 1):
+        try:
+            conn.execute("select pg_advisory_xact_lock(%s)", (MIGRATE_LOCK,))
+            conn.execute("set local lock_timeout = '20s'")
+            if conn.execute("select to_regclass('public.dusttrace_migrations')").fetchone()[0] is None:
+                conn.execute("""create table dusttrace_migrations (name text primary key, checksum text not null,
+                                                                  applied_at timestamptz not null default now())""")
+                conn.execute("alter table dusttrace_migrations enable row level security")
+            done = dict(conn.execute("select name, checksum from dusttrace_migrations").fetchall())
+            applied = []
+            for name, sql in files:
+                checksum = hashlib.sha256(sql.encode()).hexdigest()
+                if not force and done.get(name) == checksum:
+                    continue
+                conn.execute(sql)
+                conn.execute("""insert into dusttrace_migrations (name, checksum) values (%s, %s)
+                                on conflict (name) do update set checksum=excluded.checksum, applied_at=now()""",
+                             (name, checksum))
+                applied.append(name)
+            conn.commit()
+            return applied
+        except psycopg.errors.LockNotAvailable:
+            conn.rollback()
+            if attempt == MIGRATE_TRIES:
+                raise
+            time.sleep(5 * attempt)
+    return []
 
 
 def upsert_seed(conn: psycopg.Connection, seed: dict) -> None:
@@ -212,12 +244,18 @@ def create_run(conn, ward_id: str, issued_at, data_mode: str, model: str, metric
     return int(row[0])
 
 
+def _prob(p) -> float:
+    """A probability as stored: to 6 places, so a value like 1e-60 from the classifier becomes 0 instead of
+    failing the run with a Postgres real underflow."""
+    return round(float(p), 6)
+
+
 def write_forecasts(conn, run_id: int, df: pd.DataFrame) -> None:
     with conn.cursor() as cur:
         cur.executemany(
             "insert into forecasts (run_id, station_id, ts, pm10, pm10_lo, pm10_hi, p_exceed) values (%s,%s,%s,%s,%s,%s,%s)",
             [(run_id, r.station_id, pd.Timestamp(r.ts).to_pydatetime(), float(r.pm10), float(r.pm10_lo),
-              float(r.pm10_hi), float(r.p_exceed)) for r in df.itertuples()],
+              float(r.pm10_hi), _prob(r.p_exceed)) for r in df.itertuples()],
         )
 
 
@@ -226,7 +264,7 @@ def write_forecast_daily(conn, run_id: int, df: pd.DataFrame) -> None:
         cur.executemany(
             "insert into forecast_daily (run_id, station_id, day, starts_at, ends_at, p_exceed) values (%s,%s,%s,%s,%s,%s)",
             [(run_id, r.station_id, int(r.day), pd.Timestamp(r.starts_at).to_pydatetime(),
-              pd.Timestamp(r.ends_at).to_pydatetime(), float(r.p_exceed)) for r in df.itertuples()],
+              pd.Timestamp(r.ends_at).to_pydatetime(), _prob(r.p_exceed)) for r in df.itertuples()],
         )
 
 

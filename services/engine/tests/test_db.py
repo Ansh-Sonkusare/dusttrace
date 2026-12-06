@@ -15,8 +15,63 @@ def one(conn, sql, params=()):
 
 
 def test_migrations_are_safe_to_rerun(conn):
-    assert db.migrate(conn) == db.migrate(conn)
+    assert db.migrate(conn, force=True) == db.migrate(conn, force=True)
     assert one(conn, "select count(*) from sites")[0] == 6
+
+
+def test_init_db_with_nothing_new_takes_no_table_lock(conn, db_url):
+    # The hourly job runs init-db. Re-running every migration took exclusive table locks that queued behind
+    # a long back-test read and blocked every reader behind them (a production back-test timed out in init-db).
+    assert db.migrate(conn) == []
+    reader = db.connect(db_url)
+    reader.execute("select count(*) from backtests")  # an open transaction holding a read lock, like a back-test
+    try:
+        c = db.connect(db_url)
+        c.execute("set statement_timeout = '3s'")
+        assert db.migrate(c) == []
+        c.close()
+    finally:
+        reader.rollback()
+        reader.close()
+
+
+def test_migrations_running_at_once_wait_for_each_other(conn, db_url):
+    # Two jobs (the hourly run, a back-test, a deploy) can run init-db at the same moment; on Supabase four
+    # at once deadlocked and timed out. Each run of the migrations must take its turn.
+    import threading
+
+    errors = []
+
+    def run():
+        c = db.connect(db_url)
+        try:
+            db.migrate(c)
+        except Exception as e:  # noqa: BLE001 - the test reports whatever a racing run raised
+            errors.append(e)
+        finally:
+            c.close()
+
+    threads = [threading.Thread(target=run) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+
+
+def test_a_vanishingly_small_probability_is_stored_as_zero(conn):
+    # The exceedance classifier can return values like 1e-60, which a Postgres real column refuses
+    # ("value out of range: underflow"), crashing the run. A probability below 1e-6 means nothing; store 0.
+    run_id = conn.execute("""insert into runs (ward_id, issued_at, data_mode, model) values ('K-East', now(), 'synthetic', 'test')
+                             returning id""").fetchone()[0]
+    ts = pd.Timestamp("2026-11-23T13:00Z")
+    db.write_forecasts(conn, run_id, pd.DataFrame({"station_id": ["ward"], "ts": [ts], "pm10": [40.0], "pm10_lo": [30.0],
+                                                   "pm10_hi": [55.0], "p_exceed": [1e-60]}))
+    db.write_forecast_daily(conn, run_id, pd.DataFrame({"station_id": ["ward"], "day": [1], "starts_at": [ts],
+                                                        "ends_at": [ts + pd.Timedelta(hours=23)], "p_exceed": [1e-60]}))
+    conn.commit()
+    assert one(conn, "select p_exceed from forecasts where run_id=%s", (run_id,))[0] == 0
+    assert one(conn, "select p_exceed from forecast_daily where run_id=%s", (run_id,))[0] == 0
 
 
 def test_synthetic_pipeline_end_to_end(conn, settings):
@@ -272,7 +327,7 @@ def test_a_report_with_no_site_needs_a_place_and_its_photo_goes_with_it(conn):
 def test_older_reports_get_their_site_s_ward(conn):
     conn.execute("insert into citizen_reports (site_id, kind) values ('C', 'other')")
     conn.commit()
-    db.migrate(conn)
+    db.migrate(conn, force=True)  # the migration runs over reports stored before it
     assert one(conn, "select ward_id from citizen_reports where site_id='C'")[0] == "K-East"
 
 
