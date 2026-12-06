@@ -327,7 +327,7 @@ def test_a_report_with_no_site_needs_a_place_and_its_photo_goes_with_it(conn):
 def test_older_reports_get_their_site_s_ward(conn):
     conn.execute("insert into citizen_reports (site_id, kind) values ('C', 'other')")
     conn.commit()
-    db.migrate(conn)
+    db.migrate(conn, force=True)  # the migration runs over reports stored before it
     assert one(conn, "select ward_id from citizen_reports where site_id='C'")[0] == "K-East"
 
 
