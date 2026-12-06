@@ -3,6 +3,7 @@ import type { AuditBench } from "./audit";
 import { nodeStatus } from "./node";
 import { groupReports, PLACE_DAYS, type Place } from "./places";
 import type { DayRow, InputChange } from "./forecastDays";
+import type { MarkCount } from "./photoLabel";
 
 export type Status = "go" | "caution" | "avoid";
 
@@ -341,19 +342,34 @@ export async function wardAt(lat: number, lon: number): Promise<string | null> {
 export interface CitizenReport {
   id: number; kind: string; note: string | null; status: "new" | "verified" | "rejected"; at: string; reviewed_at: string | null;
   site_id: string | null; site_name: string | null; lat: number | null; lon: number | null; accuracy_m: number | null;
-  photo: { width: number; height: number } | null;
+  // label and confidence: the photo model's, once it has run (issue #74); correct: an officer's mark on it
+  photo: { width: number; height: number; label: string | null; confidence: number | null; correct: boolean | null } | null;
 }
 
 // Residents' reports in the ward: the new ones waiting on an officer, or the latest decided ones.
 export async function getReports(status: "new" | "reviewed", limit = 50): Promise<CitizenReport[]> {
   const r = await q<CitizenReport>(
     `select c.id::int, c.kind, c.note, c.status, c.at, c.reviewed_at, c.site_id, s.name as site_name, c.lat, c.lon, c.accuracy_m,
-            case when p.report_id is null then null else json_build_object('width', p.width, 'height', p.height) end as photo
+            case when p.report_id is null then null else json_build_object('width', p.width, 'height', p.height,
+              'label', p.label, 'confidence', p.label_confidence, 'correct', m.correct) end as photo
        from citizen_reports c left join sites s on s.id = c.site_id left join report_photos p on p.report_id = c.id
+       left join photo_label_marks m on m.report_id = c.id
       where c.ward_id=$1 and (case when $2 = 'new' then c.status = 'new' else c.status <> 'new' end)
       order by coalesce(c.reviewed_at, c.at) desc, c.id desc limit $3`,
     [await ward(), status, limit]);
   return r.map((x) => ({ ...x, at: iso(x.at), reviewed_at: x.reviewed_at ? iso(x.reviewed_at) : null }));
+}
+
+// Officers' marks on the photo model's labels (issue #74), per label, for the model that labelled the latest
+// photo. Marks from both wards count: it is one model.
+export async function getLabelMarks(): Promise<{ model: string | null; counts: MarkCount[] }> {
+  const [cur] = await q<{ model: string }>(
+    "select label_model as model from report_photos where labelled_at is not null order by labelled_at desc limit 1");
+  if (!cur) return { model: null, counts: [] };
+  const counts = await q<MarkCount>(
+    `select label, count(*)::int as marks, (count(*) filter (where correct))::int as "right"
+       from photo_label_marks where label_model=$1 group by label`, [cur.model]);
+  return { model: cur.model, counts };
 }
 
 // Places residents reported where no site is registered: not-rejected reports from the last 7 days, grouped.
