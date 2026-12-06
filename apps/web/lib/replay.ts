@@ -34,3 +34,12 @@ export function replayText(d: ReplayDay): { measured: string; forecast: string; 
       : "Not flagged: no hour reached a 50% chance of going above 100 µg/m³.",
   };
 }
+
+// Days measured above 100 that the back-test can't replay: the latest forecast 24-48 h before them is missing.
+export function withoutText(days: string[]): string | null {
+  if (!days.length) return null;
+  const names = days.map(dayLabel);
+  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  return `${list} ${days.length === 1 ? "was" : "were"} above 100 too, but the back-test has no forecast issued 24 to 48 hours before ${days.length === 1 ? "it" : "them"}: `
+    + "it issues none at an hour no station measured, nor before its window starts.";
+}

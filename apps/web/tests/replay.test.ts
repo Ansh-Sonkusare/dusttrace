@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pickReplay, replayText, type ReplayDay } from "../lib/replay";
+import { pickReplay, replayText, withoutText, type ReplayDay } from "../lib/replay";
 
 const ist = (day: number, h: number) => new Date(Date.UTC(2026, 10, day) + (h - 5.5) * 3600_000).toISOString();
 
@@ -46,5 +46,13 @@ describe("what the replay says", () => {
     expect(t.forecast).toContain("Its own 24 h mean stayed at or below 100 all day.");
     expect(t.verdict).toBe("Not flagged: no hour reached a 50% chance of going above 100 µg/m³.");
     expect(replayText(replayDay(19, 140, { forecast_crossed_at: ist(19, 0.5) })).forecast).toContain("Its own 24 h mean was already above 100 as the day began.");
+  });
+});
+
+describe("days above 100 that can't be replayed", () => {
+  it("names them and says why", () => {
+    expect(withoutText(["2026-10-28", "2026-11-06"])).toBe("Wed 28 Oct and Fri 6 Nov were above 100 too, but the back-test has no forecast issued 24 to 48 hours before them: it issues none at an hour no station measured, nor before its window starts.");
+    expect(withoutText(["2026-10-28"])).toContain("Wed 28 Oct was above 100 too");
+    expect(withoutText([])).toBeNull();
   });
 });

@@ -1,5 +1,5 @@
 import type { ReplayDay } from "@/lib/replay";
-import { dayHour, hhmm, istHour } from "@/lib/format";
+import { dayHour, dayShort, hhmm, istHour } from "@/lib/format";
 
 const W = 1000, H = 320, L = 52, R = 24, T = 18, B = 40;
 const AMBER = "#C27F26", OBS = "#8E8E94", GRID = "#25252A", INK = "#F2F2F2", MUTED = "#8E8E94";
@@ -61,7 +61,7 @@ export default function ReplayChart({ day, threshold = 100 }: { day: ReplayDay; 
       </svg>
       <div style={{ display: "flex", gap: 18, flexWrap: "wrap", fontSize: 12.5, color: "var(--text-2)", padding: "4px 4px 0" }}>
         <span><i style={{ display: "inline-block", width: 18, height: 3, background: OBS, verticalAlign: 3, marginRight: 6 }} />Measured, station average</span>
-        <span><i style={{ display: "inline-block", width: 18, height: 3, background: AMBER, verticalAlign: 3, marginRight: 6 }} />Forecast issued {dayHour(day.issued_at)} IST</span>
+        <span><i style={{ display: "inline-block", width: 18, height: 3, background: AMBER, verticalAlign: 3, marginRight: 6 }} />Forecast issued {dayShort(day.issued_at)}, {hhmm(day.issued_at)} IST</span>
         <span><i style={{ display: "inline-block", width: 18, height: 10, background: AMBER, opacity: 0.25, verticalAlign: 0, marginRight: 6 }} />Likely range (10th–90th percentile)</span>
         <span><i style={{ display: "inline-block", width: 0, height: 12, borderLeft: `1.5px dashed ${INK}`, opacity: 0.6, verticalAlign: -1, marginRight: 6 }} />Measured 24 h mean passes 100</span>
       </div>

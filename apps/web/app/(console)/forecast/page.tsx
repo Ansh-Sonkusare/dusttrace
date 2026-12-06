@@ -6,7 +6,7 @@ import { getForecastDays, getInputTrial, getLatestBacktest, getLatestRun, getObs
 import type { BtDay } from "@/lib/queries";
 import { dayHour, dayShort } from "@/lib/format";
 import { inputTrials, persistenceSentence, persistenceWins, stationDays, wardDays, weatherNote } from "@/lib/forecastDays";
-import { dayLabel, pickReplay, replayText } from "@/lib/replay";
+import { dayLabel, pickReplay, replayText, withoutText } from "@/lib/replay";
 
 export const dynamic = "force-dynamic";
 
@@ -159,7 +159,7 @@ export default async function ForecastPage({ searchParams }: { searchParams: Pro
                   </nav>
                   <p className="small muted" style={{ margin: "8px 0 14px" }}>
                     Days in the back-test window when the ward&apos;s stations measured a mean above 100 µg/m³, with that mean. It opens on the worst.
-                    {bt.replays.without_forecast.length > 0 && ` ${bt.replays.without_forecast.map(dayLabel).join(", ")} ${bt.replays.without_forecast.length === 1 ? "was" : "were"} above 100 too, too early in the window for a forecast issued 24 to 48 hours before.`}
+                    {withoutText(bt.replays.without_forecast) && ` ${withoutText(bt.replays.without_forecast)}`}
                   </p>
                   <h3 style={{ margin: "0 0 8px", fontSize: 15 }}>{dayLabel(shown.day)}: measured {Math.round(shown.measured_mean)} µg/m³, forecast {shown.forecast_mean == null ? "–" : Math.round(shown.forecast_mean)}</h3>
                   <ReplayChart day={shown} />
