@@ -10,7 +10,7 @@ const station = (name: string, metres: number, o: Partial<Record<"measured_ts" |
 describe("PM10 from the nearest real station", () => {
   it("shows the nearest station's measured value with its distance and time", () => {
     const p = stationPm([station("Chakala", 1437, { measured_ts: hoursAgo(1), measured_pm10: 61.6 })], now);
-    expect(p).toEqual({ station: "Chakala", km: 1.4, recent: true, ts: hoursAgo(1), pm10: 62, kind: "measured" });
+    expect(p).toEqual({ station: "Chakala", km: 1.4, nearest: true, recent: true, ts: hoursAgo(1), pm10: 62, kind: "measured" });
   });
 
   it("says when the value is model-filled because the feed is down", () => {
@@ -28,7 +28,7 @@ describe("PM10 from the nearest real station", () => {
       station("Near but silent", 500, { measured_ts: hoursAgo(24 * 40), measured_pm10: 90 }),
       station("Further", 3100, { measured_ts: hoursAgo(2), measured_pm10: 40 }),
     ], now);
-    expect(p).toMatchObject({ station: "Further", km: 3.1, recent: true, pm10: 40 });
+    expect(p).toMatchObject({ station: "Further", km: 3.1, nearest: false, recent: true, pm10: 40 });
   });
 
   it(`says so when no station has a value from the last ${RECENT_HOURS} hours, with the nearest one's last reading`, () => {
@@ -36,7 +36,7 @@ describe("PM10 from the nearest real station", () => {
       station("Chakala", 1437, { measured_ts: hoursAgo(RECENT_HOURS + 1), measured_pm10: 88.4, filled_ts: hoursAgo(RECENT_HOURS + 1), filled_pm10: 70 }),
       station("Powai", 4000, { measured_ts: hoursAgo(50), measured_pm10: 30 }),
     ], now);
-    expect(p).toEqual({ station: "Chakala", km: 1.4, recent: false, last_ts: hoursAgo(RECENT_HOURS + 1), last_pm10: 88 });
+    expect(p).toEqual({ station: "Chakala", km: 1.4, nearest: true, recent: false, last_ts: hoursAgo(RECENT_HOURS + 1), last_pm10: 88 });
   });
 
   it("has nothing to show without a real station", () => {

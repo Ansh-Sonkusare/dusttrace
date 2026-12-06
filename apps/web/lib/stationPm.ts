@@ -10,9 +10,10 @@ export interface StationPmRow {
   filled_ts: string | null; filled_pm10: number | null;
 }
 
+// `nearest`: false when nearer real stations had nothing recent and were passed over.
 export type StationPm =
-  | { station: string; km: number; recent: true; ts: string; pm10: number; kind: "measured" | "filled" }
-  | { station: string; km: number; recent: false; last_ts: string | null; last_pm10: number | null };
+  | { station: string; km: number; nearest: boolean; recent: true; ts: string; pm10: number; kind: "measured" | "filled" }
+  | { station: string; km: number; nearest: true; recent: false; last_ts: string | null; last_pm10: number | null };
 
 const km = (metres: number) => Math.round(metres / 100) / 10;
 
@@ -25,14 +26,14 @@ function latest(r: StationPmRow) {
 // `rows`: real stations nearest first. The nearest one with a value from the last RECENT_HOURS hours;
 // otherwise the nearest station, with its last measured value.
 export function stationPm(rows: StationPmRow[], now: Date): StationPm | null {
-  for (const r of rows) {
+  for (const [i, r] of rows.entries()) {
     const v = latest(r);
     if (v && now.getTime() - Date.parse(v.ts) <= RECENT_HOURS * 3600_000) {
-      return { station: r.station, km: km(r.metres), recent: true, ts: v.ts, pm10: Math.round(v.pm10), kind: v.kind };
+      return { station: r.station, km: km(r.metres), nearest: i === 0, recent: true, ts: v.ts, pm10: Math.round(v.pm10), kind: v.kind };
     }
   }
   const r = rows[0];
   if (!r) return null;
-  return { station: r.station, km: km(r.metres), recent: false, last_ts: r.measured_ts,
+  return { station: r.station, km: km(r.metres), nearest: true, recent: false, last_ts: r.measured_ts,
            last_pm10: r.measured_pm10 == null ? null : Math.round(r.measured_pm10) };
 }

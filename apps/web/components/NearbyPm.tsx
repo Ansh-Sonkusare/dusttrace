@@ -24,7 +24,7 @@ export default function NearbyPm({ pm }: { pm: StationPm | null }) {
         <span className={`pill${pm.kind === "filled" ? " dust" : ""}`}>{pm.kind === "measured" ? "Measured" : "Model-filled"}</span>{" "}
         at {when(pm.ts)}
       </p>
-      <p className="small" style={{ margin: "6px 0 0" }}>At {pm.station}, the nearest monitoring station, {pm.km} km from this site. It shows the air in the area, not a reading from this site.</p>
+      <p className="small" style={{ margin: "6px 0 0" }}>At {pm.station}, the nearest monitoring station{pm.nearest ? "" : " with a recent reading"}, {pm.km} km from this site. It shows the air in the area, not a reading from this site.</p>
       {pm.kind === "filled" && (
         <p className="small muted" style={{ margin: "4px 0 0" }}>The station&apos;s feed is down, so this hour comes from the Copernicus CAMS air-quality model, corrected to the station&apos;s own past readings.</p>
       )}
