@@ -192,7 +192,7 @@ def replay_days(actual: pd.Series, issued: dict, start: pd.Timestamp, end: pd.Ti
     pm10_hi, p_exceed by hour). Days with no such forecast, or one covering under 18 of their hours, are listed apart.
 
     `crossed_at` is the first hour of the day when the measured 24 h mean (the hour and the 23 before) was above
-    `threshold`; `above_at_start` says it already was an hour before the day began. `forecast_crossed_at` is the same
+    `threshold`; `above_at_start` says it was above from the day's first hour and the hour before. `forecast_crossed_at` is the same
     for the forecast's own 24 h mean, from its hours alone (all after it was issued)."""
     means = _means_24(actual)
     a = actual[(actual.index >= start) & (actual.index < end)]
@@ -217,7 +217,8 @@ def replay_days(actual: pd.Series, issued: dict, start: pd.Timestamp, end: pd.Ti
             "lead_hours": round((begins - t0) / pd.Timedelta(hours=1), 1),
             "measured_mean": r(g.mean()), "measured_hours": int(len(g)),
             "crossed_at": above.index[0].isoformat() if len(above) else None,
-            "above_at_start": bool(means.get(hours[0] - pd.Timedelta(hours=1), np.nan) > threshold),
+            "above_at_start": bool(len(above) and above.index[0] == hours[0]
+                                   and means.get(hours[0] - pd.Timedelta(hours=1), np.nan) > threshold),
             "forecast_mean": r(fc["pm10"].mean()), "p_exceed_max": r(fc["p_exceed"].max(), 3),
             "flagged": bool(fc["p_exceed"].max() >= 0.5),
             "forecast_crossed_at": f_above.index[0].isoformat() if len(f_above) else None,
