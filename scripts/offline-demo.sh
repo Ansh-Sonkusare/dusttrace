@@ -26,7 +26,7 @@ HOST="${DEMO_HOST:-127.0.0.1}"
 PY="${PYTHON:-python3}"
 STYLE=/offline/basemap/style.json
 ENV_FILE="$KIT/demo.env"
-BUILT="$WEB/.next/OFFLINE_DEMO"  # written after an offline build: the basemap and commit it was built for
+BUILT="$WEB/.next/OFFLINE_DEMO"  # written after an offline build: basemap, commit and build id
 
 say() { printf '\n== %s\n' "$*"; }
 die() { printf 'offline-demo: %s\n' "$*" >&2; exit 1; }
@@ -92,12 +92,13 @@ start() {
   )
   export DATABASE_URL="$DEMO_DB" DUSTTRACE_PASSWORD="$pw" PLAN_SECRET="$plan" REPORT_SALT="$salt"
 
+  # Rebuild unless the build in .next is this commit's offline build (a plain `npm run build` replaces it).
   local want
   want="$STYLE $(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
-  if [ ! -f "$BUILT" ] || [ "$(cat "$BUILT")" != "$want" ]; then
+  if [ ! -f "$BUILT" ] || [ "$(cat "$BUILT")" != "$want $(cat "$WEB/.next/BUILD_ID" 2>/dev/null)" ]; then
     say "Building the console with the offline basemap"
     (cd "$WEB" && NEXT_PUBLIC_DUSTTRACE_BASEMAP="$STYLE" NEXT_TELEMETRY_DISABLED=1 npm_config_update_notifier=false npm run build)
-    echo "$want" > "$BUILT"
+    echo "$want $(cat "$WEB/.next/BUILD_ID")" > "$BUILT"
   fi
 
   local link="localhost"
