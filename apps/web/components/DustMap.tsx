@@ -26,7 +26,8 @@ if (typeof window !== "undefined") maplibregl.setWorkerUrl("/maplibre/maplibre-g
 const STATUS_COLOR: Record<Status, string> = { go: "#6CC59A", caution: "#E0A245", avoid: "#EB6E5B" };
 const COMPASS = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"];
 
-function pathNote(h: MapHour): string {
+function pathNote(h: MapHour, stored: boolean): string {
+  if (!stored) return "This run stored no air paths to the stations; runs from now on do.";
   if (h.p == null) return "Air paths cover the first 24 hours, the ones the inspection ranking reads.";
   const chance = `${Math.round(h.p * 100)}% chance of PM10 above 100 µg/m³ this hour`;
   return h.paths.some((p) => p.counted)
@@ -165,7 +166,7 @@ export default function DustMap({ center, sites, receptors, stations, nodes, hou
         <span><i style={{ display: "inline-block", width: 18, borderTop: "2px dashed #86BDB9", verticalAlign: 3, marginRight: 6 }} />Air reaching a station, last 3 h</span>
         <span><i className="dot" style={{ background: "transparent", boxShadow: "inset 0 0 0 2px #F2F2F2" }} /> Site the air passed</span>
       </div>
-      <p className="small muted" style={{ margin: 0, padding: "0 18px 16px" }}>{pathNote(h)}</p>
+      <p className="small muted" style={{ margin: 0, padding: "0 18px 16px" }}>{pathNote(h, hours.some((x) => x.p != null))}</p>
     </div>
   );
 }
