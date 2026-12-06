@@ -298,3 +298,46 @@ def test_d1_a_missing_monitor_says_nothing_about_what_caused_the_dust():
     assert "station attribution" in acts["REQUEST_SPOT_CHECK"].reason
     d = agent.decide(ctx(site_id="D", has_sensor=False, has_relay=False, trust=None, exceedances_7d=3, citizen_reports=1))
     assert "ISSUE_NOTICE" in actions(d)
+
+
+# Issue #74: the photo model's label on a resident's photo informs the cause; it never decides enforcement.
+# The agent only ever sees labels on reports an officer verified (db.site_signals).
+DEBRIS_PHOTO = [("uncovered_debris", 0.86)]
+
+
+def test_a_verified_photo_confidently_labelled_uncovered_debris_raises_that_cause_and_orders_a_cover():
+    without = agent.decide(ctx(activity="structure", citizen_reports=1))
+    d = agent.decide(ctx(activity="structure", citizen_reports=1, photo_labels=DEBRIS_PHOTO))
+    assert dict(d.hypotheses)["uncovered_debris"] > dict(without.hypotheses)["uncovered_debris"]
+    assert top(without) != "uncovered_debris" and top(d) == "uncovered_debris"
+    cover = actions(d)["ORDER_COVER_DEBRIS"]
+    assert (cover.route, cover.rule, cover.deadline) == ("site", "F10", NOW + pd.Timedelta(hours=2))
+    assert "photo" in cover.reason and "86%" in cover.reason
+    assert "ORDER_COVER_DEBRIS" not in actions(without)
+
+
+def test_a_photo_of_a_loaded_truck_points_to_track_out():
+    d = agent.decide(ctx(activity="excavation", citizen_reports=1, photo_labels=[("uncovered_truck", 0.93)]))
+    assert top(d) == "truck_trackout" and "photo" in actions(d)["ORDER_WHEEL_WASH"].reason
+
+
+def test_an_unsure_label_or_one_that_names_no_cause_changes_nothing():
+    base = agent.decide(ctx(activity="structure", citizen_reports=1))
+    for labels in ([("uncovered_debris", 0.55)], [("no_barricade", 0.97)], [("unclear", 0.99)]):
+        d = agent.decide(ctx(activity="structure", citizen_reports=1, photo_labels=labels))
+        assert d.hypotheses == base.hypotheses and actions(d).keys() == actions(base).keys(), labels
+
+
+def test_a_photo_label_is_never_a_d1_signal():
+    # Alone with its report, the label gets the site a fix to make, never enforcement.
+    d = agent.decide(ctx(activity="structure", citizen_reports=1, photo_labels=DEBRIS_PHOTO))
+    assert d.signals == ["citizen reports"] and not {a.action for a in d.final} & agent.ENFORCEMENT_FROM_CAUSE
+    # A label never stands in for the second signal D1 waits for, however sure the model is.
+    for one in ({"exceedances_7d": 3, "exceedance_days": DAYS}, {"site_id": "D", "has_sensor": False, "trust": None},
+                {"satellite_active": True, "has_sensor": False, "sensor_known": False, "trust": None}):
+        without = agent.decide(ctx(**one))
+        d = agent.decide(ctx(**one, photo_labels=[("uncovered_debris", 0.99)]))
+        assert d.signals == without.signals, one
+        assert {a.action for a in d.final} & agent.ENFORCEMENT_FROM_CAUSE == \
+               {a.action for a in without.final} & agent.ENFORCEMENT_FROM_CAUSE, one
+    assert "ISSUE_NOTICE" not in actions(agent.decide(ctx(exceedances_7d=3, exceedance_days=DAYS, photo_labels=DEBRIS_PHOTO)))
