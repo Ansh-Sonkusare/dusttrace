@@ -244,12 +244,18 @@ def create_run(conn, ward_id: str, issued_at, data_mode: str, model: str, metric
     return int(row[0])
 
 
+def _prob(p) -> float:
+    """A probability as stored: to 6 places, so a value like 1e-60 from the classifier becomes 0 instead of
+    failing the run with a Postgres real underflow."""
+    return round(float(p), 6)
+
+
 def write_forecasts(conn, run_id: int, df: pd.DataFrame) -> None:
     with conn.cursor() as cur:
         cur.executemany(
             "insert into forecasts (run_id, station_id, ts, pm10, pm10_lo, pm10_hi, p_exceed) values (%s,%s,%s,%s,%s,%s,%s)",
             [(run_id, r.station_id, pd.Timestamp(r.ts).to_pydatetime(), float(r.pm10), float(r.pm10_lo),
-              float(r.pm10_hi), float(r.p_exceed)) for r in df.itertuples()],
+              float(r.pm10_hi), _prob(r.p_exceed)) for r in df.itertuples()],
         )
 
 
@@ -258,7 +264,7 @@ def write_forecast_daily(conn, run_id: int, df: pd.DataFrame) -> None:
         cur.executemany(
             "insert into forecast_daily (run_id, station_id, day, starts_at, ends_at, p_exceed) values (%s,%s,%s,%s,%s,%s)",
             [(run_id, r.station_id, int(r.day), pd.Timestamp(r.starts_at).to_pydatetime(),
-              pd.Timestamp(r.ends_at).to_pydatetime(), float(r.p_exceed)) for r in df.itertuples()],
+              pd.Timestamp(r.ends_at).to_pydatetime(), _prob(r.p_exceed)) for r in df.itertuples()],
         )
 
 

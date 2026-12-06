@@ -59,6 +59,21 @@ def test_migrations_running_at_once_wait_for_each_other(conn, db_url):
     assert errors == []
 
 
+def test_a_vanishingly_small_probability_is_stored_as_zero(conn):
+    # The exceedance classifier can return values like 1e-60, which a Postgres real column refuses
+    # ("value out of range: underflow"), crashing the run. A probability below 1e-6 means nothing; store 0.
+    run_id = conn.execute("""insert into runs (ward_id, issued_at, data_mode, model) values ('K-East', now(), 'synthetic', 'test')
+                             returning id""").fetchone()[0]
+    ts = pd.Timestamp("2026-11-23T13:00Z")
+    db.write_forecasts(conn, run_id, pd.DataFrame({"station_id": ["ward"], "ts": [ts], "pm10": [40.0], "pm10_lo": [30.0],
+                                                   "pm10_hi": [55.0], "p_exceed": [1e-60]}))
+    db.write_forecast_daily(conn, run_id, pd.DataFrame({"station_id": ["ward"], "day": [1], "starts_at": [ts],
+                                                        "ends_at": [ts + pd.Timedelta(hours=23)], "p_exceed": [1e-60]}))
+    conn.commit()
+    assert one(conn, "select p_exceed from forecasts where run_id=%s", (run_id,))[0] == 0
+    assert one(conn, "select p_exceed from forecast_daily where run_id=%s", (run_id,))[0] == 0
+
+
 def test_synthetic_pipeline_end_to_end(conn, settings):
     report = pipeline.ingest(conn, settings, mode="synthetic", days=60)
     assert not report["weather"]["live"] and not report["readings"]["live"]
