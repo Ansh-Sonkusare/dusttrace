@@ -218,6 +218,48 @@ def test_run_ranks_every_site_for_inspection(conn, settings):
     assert by_site["C"][3]["trust"] > by_site["A"][3]["trust"]  # C's monitor is untrusted
 
 
+def _ranking(conn, run_id):
+    return conn.execute("""select site_id, rank, score, dust_score, incentive, reasons from inspection_rank
+                            where run_id=%s order by rank""", (run_id,)).fetchall()
+
+
+def test_the_ranking_reads_the_latest_dust_scores(conn, settings):
+    pipeline.ingest(conn, settings, mode="synthetic", days=60)
+    first = pipeline.run(conn, settings)["run_id"]
+    rows = _ranking(conn, first)
+    # First run: no Dust Score exists yet, so the order is the priority order and nothing mentions one.
+    assert [r[0] for r in rows] == [r[0] for r in sorted(rows, key=lambda r: (-r[2], r[0]))]
+    assert all(r[3] is None and r[4] is None for r in rows)
+    assert not any("Dust Score" in x for r in rows for x in r[5])
+
+    lowest, highest = rows[-1][0], rows[0][0]
+    conn.execute("update dust_scores set score=60, band='fair' where run_id=%s", (first,))
+    conn.execute("update dust_scores set score=31.5, band='poor' where run_id=%s and site_id=%s", (first, lowest))
+    conn.execute("update dust_scores set score=88, band='good' where run_id=%s and site_id=%s", (first, highest))
+    # A place residents reported, confirmed by an officer after the first run (as Inspect today stores it).
+    lat, lon = one(conn, "select lat, lon from sites where id='A'")
+    conn.execute("""insert into sites (id, name, activity, lat, lon, ward_id, sensor_status, demo, source)
+                    values ('rep-7', 'Construction site reported by residents (place 7)', 'excavation', %s, %s, %s,
+                            'not_connected', false, 'citizen')""", (round(lat + 0.004, 3), round(lon - 0.004, 3), settings.ward_id))
+    conn.commit()
+    second = pipeline.run(conn, settings)["run_id"]
+    rows = _ranking(conn, second)
+    top, bottom = rows[0], rows[-1]
+    assert (top[0], top[1], top[3], top[4]) == (lowest, 1, 31.5, "top")
+    assert top[5][0] == "Its latest Dust Score is 31.5/100: below 40 puts it at the top of the list."
+    assert (bottom[0], bottom[3], bottom[4]) == (highest, 88, "fewer_visits")
+    assert "earns fewer routine visits" in bottom[5][0]
+    middle = rows[1:-1]
+    assert [r[2] for r in middle] == sorted((r[2] for r in middle), reverse=True)
+    # The new site has no score yet, so its place is its priority's, among the sites without a good score.
+    assert [(r[3], r[4]) for r in middle if r[0] == "rep-7"] == [(None, None)]
+    assert all(r[4] is None and r[3] == 60 for r in middle if r[0] != "rep-7")
+    # It is scored in this run, so the public map shows it from now on.
+    assert one(conn, "select count(*) from dust_scores where run_id=%s and site_id='rep-7'", (second,))[0] == 1
+    # The run's own scores are written after the ranking, so the next run reads these, not run one's.
+    assert one(conn, "select count(*) from dust_scores where run_id=%s", (second,))[0] == len(rows)
+
+
 def _case_actions(conn, site):
     return {(r[0], r[1]): r[2] for r in conn.execute(
         """select a.action, a.rule, a.status from case_actions a join cases c on c.id = a.case_id
@@ -499,6 +541,10 @@ def test_stale_station_is_filled_from_corrected_cams_not_samples(conn, settings)
     f = out["metrics"]["filled"]
     assert f["stations"] == 1 and 95 <= f["hours"] <= 97
     assert f["corrections"]["openaq-7"]["mae"] < 3     # CAMS was a clean 0.6x of the truth
+    latest = f["corrections"]["openaq-7"]["latest"]    # the station's newest filled hour, for the public page
+    assert pd.Timestamp(latest["ts"]) == pipeline.now_hour()
+    truth = 70 + 25 * np.sin((24 * 70 + 48 - 1 - 48) / 24 * 2 * np.pi)
+    assert abs(latest["pm10"] - truth) < 3
     assert out["metrics"]["newest_real_reading"] is not None
     assert one(conn, "select count(*) from readings where station_id='openaq-7' and ts > now() - interval '90 hours'")[0] == 0
 

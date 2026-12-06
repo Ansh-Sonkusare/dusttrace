@@ -36,7 +36,7 @@ export default async function InspectPage() {
       <main className="view">
         <div>
           <h1>Inspect today</h1>
-          <p className="lede">Sites ranked for a visit. The score adds up where the wind carries dust toward the stations in the next 24 hours, how far each site&apos;s own monitor can be trusted, whether it has one at all, citizen reports and past violations. Each site shows its two biggest reasons.</p>
+          <p className="lede">Sites ranked for a visit. The score adds up where the wind carries dust toward the stations in the next 24 hours, how far each site&apos;s own monitor can be trusted, whether it has one at all, citizen reports and past violations. Each site shows its two biggest reasons. The Dust Score from the last run then sets the order: below 40 goes to the top of the list, and 80 or more earns fewer routine visits, so the site goes below those without a good score.</p>
         </div>
         <section className="panel">
           <div className="pb">
@@ -51,6 +51,7 @@ export default async function InspectPage() {
                           <b className="tab">{r.rank}</b>
                           <b>{siteLabel(r.site_id, r.name)}</b>
                           {sourceLabel(r) && <span className="pill">{sourceLabel(r)}</span>}
+                          {r.incentive && <span className={`pill tab ${r.incentive === "top" ? "avoid" : "go"}`}>{`Dust Score ${Math.round(r.dust_score! * 10) / 10}: ${r.incentive === "top" ? "inspect first" : "fewer routine visits"}`}</span>}
                           <span className="tab" style={{ marginLeft: "auto" }}>{Math.round(r.score)} {Math.round(r.score) === 1 ? "point" : "points"}</span>
                         </div>
                         <div className="meter" aria-hidden="true">

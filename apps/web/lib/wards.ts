@@ -17,3 +17,6 @@ export function pickWard(query: string | null | undefined, cookie: string | null
   if (known(cookie)) return cookie;
   return known(fallback) ? fallback : DEFAULT_WARD;
 }
+
+// Pages cached or shared by URL take the ward from ?ward= only: never from the cookie, and never set it.
+export const wardFromUrlOnly = (path: string) => path.startsWith("/api/public/") || path === "/map";

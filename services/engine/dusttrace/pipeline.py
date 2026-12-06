@@ -298,7 +298,8 @@ def run(conn, settings: Settings) -> dict:
 
 def rank_sites(conn, ward_id: str, sites: pd.DataFrame, station_ids: list[str], future: pd.DataFrame,
                ward_p: pd.Series, audits) -> list:
-    """The ranked inspection list (F4) for the next 24 h of the forecast."""
+    """The ranked inspection list (F4) for the next 24 h of the forecast, ordered by the Dust Score
+    incentives (F8) from each site's latest stored score."""
     st = db.read_frame(conn, "select id, name, lat, lon from stations where id = any(%s)", (station_ids,))
     stations = [{"id": r.id, "name": r.name, "lat": float(r.lat), "lon": float(r.lon)} for r in st.itertuples()]
     site_list = [{"id": r.id, "name": r.name, "lat": r.lat, "lon": r.lon,
@@ -306,11 +307,13 @@ def rank_sites(conn, ward_id: str, sites: pd.DataFrame, station_ids: list[str], 
     up = attribution.upwind_details(site_list, stations, future.head(24), ward_p)
     trust = {a.site_id: a.score for a in audits}
     signals = db.site_signals(conn, ward_id)
+    scores = db.latest_dust_scores(conn, ward_id)
     rows = [{"site_id": s["id"], "name": s["name"], "upwind": up[s["id"]]["exposure"],
              "upwind_station": up[s["id"]]["station"], "upwind_hours": up[s["id"]]["hours"],
              "trust": trust.get(s["id"]), "has_sensor": s["id"] in trust, "sensor_known": s["sensor_known"],
              "reports": signals.get(s["id"], {}).get("reports", 0),
-             "violations": signals.get(s["id"], {}).get("violations", 0)} for s in site_list]
+             "violations": signals.get(s["id"], {}).get("violations", 0),
+             "dust_score": scores.get(s["id"])} for s in site_list]
     return attribution.rank(rows)
 
 
@@ -724,7 +727,8 @@ def fill_from_cams(conn, ward_id: str, rd: pd.DataFrame, now: pd.Timestamp) -> t
         if g.empty:
             continue
         info["corrections"][sid] = {"slope": k.slope, "intercept": k.intercept, "hours": k.hours, "mae": k.mae,
-                                    "method": k.method, "last_real": last.isoformat()}
+                                    "method": k.method, "last_real": last.isoformat(),
+                                    "latest": {"ts": g.index[-1].isoformat(), "pm10": round(float(g.iloc[-1]), 1)}}
         rows.append(pd.DataFrame({"station_id": sid, "ts": g.index, "pm10": g.to_numpy(), "synthetic": False, "filled": True}))
     return (pd.concat(rows, ignore_index=True) if rows else pd.DataFrame(columns=rd.columns)), info
 
