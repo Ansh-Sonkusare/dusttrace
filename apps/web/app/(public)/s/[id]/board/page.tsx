@@ -5,6 +5,7 @@ import NearbyPm from "@/components/NearbyPm";
 import { getDustScores, getLatestRun, getSite, getStationPm, getWard } from "@/lib/queries";
 import { SCORE_BAND, dayShort, hhmm } from "@/lib/format";
 import { siteQrSvg } from "@/lib/qr";
+import { publicNotice } from "@/lib/sites";
 import { stationPm } from "@/lib/stationPm";
 
 export const dynamic = "force-dynamic";
@@ -18,6 +19,7 @@ export default async function SiteBoardPage({ params }: { params: Promise<{ id: 
   const [run, ward, pmRows, h] = await Promise.all([getLatestRun(site.ward_id), getWard(site.ward_id), getStationPm(id), headers()]);
   const s = run ? (await getDustScores(run.id, id))[0] : undefined;
   const band = s ? SCORE_BAND[s.band] : null;
+  const notice = publicNotice(site, run?.data_mode);
   const qr = await siteQrSvg(process.env.PUBLIC_BASE_URL ?? `${h.get("x-forwarded-proto") ?? "http"}://${h.get("host")}`, id);
   const now = new Date();
 
@@ -26,9 +28,7 @@ export default async function SiteBoardPage({ params }: { params: Promise<{ id: 
       <meta httpEquiv="refresh" content="300" />
       <header className="pub-head"><Logo size={44} /><b>DustTrace</b><span className="muted">Construction dust in {ward?.name ?? "the ward"}</span></header>
       <h1>{site.name}</h1>
-      {(site.demo || run?.data_mode !== "live") && (
-        <div className="banner">Demo site for the DustTrace prototype. The score uses simulated monitor data and is not an official rating.</div>
-      )}
+      {notice && <div className="banner">{notice}</div>}
       <section className="board-grid">
         <div className="panel">
           <h2>Dust Score</h2>

@@ -6,6 +6,7 @@ import ReportForm from "@/components/ReportForm";
 import { getDustScores, getLatestRun, getSite, getStationPm, getWard, getWindows } from "@/lib/queries";
 import { REPORT_ERROR, REPORT_KINDS } from "@/lib/report";
 import { SCORE_BAND, SCORE_PART } from "@/lib/format";
+import { publicNotice } from "@/lib/sites";
 import { stationPm } from "@/lib/stationPm";
 
 export const dynamic = "force-dynamic";
@@ -28,14 +29,13 @@ export default async function PublicSitePage({ params, searchParams }: {
   const [scores, windows] = run ? await Promise.all([getDustScores(run.id, id), getWindows(run.id, id)]) : [[], []];
   const s = scores[0];
   const band = s ? SCORE_BAND[s.band] : null;
+  const notice = publicNotice(site, run?.data_mode);
 
   return (
     <main className="public">
       <header className="pub-head"><Logo /><b>DustTrace</b><span className="muted small">Construction dust in {ward?.name ?? "the ward"}</span></header>
       <h1>{site.name}</h1>
-      {(site.demo || run?.data_mode !== "live") && (
-        <div className="banner">Demo site for the DustTrace prototype. The score uses simulated monitor data and is not an official rating.</div>
-      )}
+      {notice && <div className="banner">{notice}</div>}
       {r && Object.hasOwn(MESSAGE, r) && <div className={`banner ${r === "sent" ? "ok" : ""}`} role="status">{MESSAGE[r]}</div>}
 
       <section className="panel">
