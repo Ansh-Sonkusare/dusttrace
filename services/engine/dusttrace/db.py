@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import secrets
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -21,19 +22,43 @@ def connect(url: str) -> psycopg.Connection:
 
 
 MIGRATE_LOCK = 7_235_101  # any fixed number: every init-db takes the same advisory lock
+MIGRATE_TRIES = 6
 
 
-def migrate(conn: psycopg.Connection) -> list[str]:
-    """Apply every migration in one transaction. Jobs that start at once (the hourly run, a back-test, a
-    deploy) queue on an advisory lock instead of deadlocking on each other's table locks."""
-    conn.execute("set local statement_timeout = '10min'")
-    conn.execute("select pg_advisory_xact_lock(%s)", (MIGRATE_LOCK,))
-    applied = []
-    for f in sorted(Path(MIGRATIONS).glob("*.sql")):
-        conn.execute(f.read_text(encoding="utf-8"))
-        applied.append(f.name)
-    conn.commit()
-    return applied
+def migrate(conn: psycopg.Connection, force: bool = False) -> list[str]:
+    """Apply the migrations that are new or changed since they were last applied, in one transaction, and
+    return their names. Every job runs init-db; re-running every file took exclusive table locks each time,
+    which queued behind long reads and blocked every reader behind them. Each file stays safe to re-run
+    (`force` re-applies them all). Jobs that start at once queue on an advisory lock, and a migration that
+    waits on a table lock gives up after 20 s and tries again rather than holding readers up."""
+    files = [(f.name, f.read_text(encoding="utf-8")) for f in sorted(Path(MIGRATIONS).glob("*.sql"))]
+    for attempt in range(1, MIGRATE_TRIES + 1):
+        try:
+            conn.execute("select pg_advisory_xact_lock(%s)", (MIGRATE_LOCK,))
+            conn.execute("set local lock_timeout = '20s'")
+            if conn.execute("select to_regclass('public.dusttrace_migrations')").fetchone()[0] is None:
+                conn.execute("""create table dusttrace_migrations (name text primary key, checksum text not null,
+                                                                  applied_at timestamptz not null default now())""")
+                conn.execute("alter table dusttrace_migrations enable row level security")
+            done = dict(conn.execute("select name, checksum from dusttrace_migrations").fetchall())
+            applied = []
+            for name, sql in files:
+                checksum = hashlib.sha256(sql.encode()).hexdigest()
+                if not force and done.get(name) == checksum:
+                    continue
+                conn.execute(sql)
+                conn.execute("""insert into dusttrace_migrations (name, checksum) values (%s, %s)
+                                on conflict (name) do update set checksum=excluded.checksum, applied_at=now()""",
+                             (name, checksum))
+                applied.append(name)
+            conn.commit()
+            return applied
+        except psycopg.errors.LockNotAvailable:
+            conn.rollback()
+            if attempt == MIGRATE_TRIES:
+                raise
+            time.sleep(5 * attempt)
+    return []
 
 
 def upsert_seed(conn: psycopg.Connection, seed: dict) -> None:

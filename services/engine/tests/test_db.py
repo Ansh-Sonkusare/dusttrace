@@ -15,8 +15,24 @@ def one(conn, sql, params=()):
 
 
 def test_migrations_are_safe_to_rerun(conn):
-    assert db.migrate(conn) == db.migrate(conn)
+    assert db.migrate(conn, force=True) == db.migrate(conn, force=True)
     assert one(conn, "select count(*) from sites")[0] == 6
+
+
+def test_init_db_with_nothing_new_takes_no_table_lock(conn, db_url):
+    # The hourly job runs init-db. Re-running every migration took exclusive table locks that queued behind
+    # a long back-test read and blocked every reader behind them (a production back-test timed out in init-db).
+    assert db.migrate(conn) == []
+    reader = db.connect(db_url)
+    reader.execute("select count(*) from backtests")  # an open transaction holding a read lock, like a back-test
+    try:
+        c = db.connect(db_url)
+        c.execute("set statement_timeout = '3s'")
+        assert db.migrate(c) == []
+        c.close()
+    finally:
+        reader.rollback()
+        reader.close()
 
 
 def test_migrations_running_at_once_wait_for_each_other(conn, db_url):
