@@ -269,6 +269,27 @@ def test_a_report_with_no_site_needs_a_place_and_its_photo_goes_with_it(conn):
     assert one(conn, "select count(*) from report_photos")[0] == 0
 
 
+def test_an_outcome_resent_from_the_phone_is_stored_once_and_its_photo_goes_with_it(conn):
+    log = """insert into inspections (site_id, outcome, officer, at, client_id)
+             values ('A', 'violation', 'test', now() - interval '3 hours', %s)
+             on conflict (client_id) do nothing returning id"""
+    cid = "3f2b8c1e-9d4a-4b6e-8f10-2c3d4e5f6a7b"
+    first = one(conn, log, (cid,))
+    assert first is not None and one(conn, log, (cid,)) is None     # the reply was lost and the phone sent it again
+    iid = first[0]
+    conn.execute("insert into inspection_photos (inspection_id, jpeg, width, height) values (%s, %s, 64, 48)", (iid, b"\xff\xd8\xff\xd9"))
+    conn.execute("insert into inspections (site_id, outcome, officer) values ('A', 'compliant', 'test'), ('A', 'compliant', 'test')")
+    conn.commit()
+    tapped, received = one(conn, "select at, received_at from inspections where id=%s", (iid,))
+    assert received - tapped > pd.Timedelta(hours=2)                # logged offline, received later
+    assert db.site_signals(conn, "K-East")["A"]["violations"] == 1
+    db.migrate(conn)
+    assert one(conn, "select at, received_at from inspections where id=%s", (iid,)) == (tapped, received)
+    assert one(conn, "select count(*) from inspections where received_at is not null")[0] == 3
+    conn.execute("delete from inspections where id=%s", (iid,))
+    assert one(conn, "select count(*) from inspection_photos")[0] == 0
+
+
 def test_older_reports_get_their_site_s_ward(conn):
     conn.execute("insert into citizen_reports (site_id, kind) values ('C', 'other')")
     conn.commit()
