@@ -13,6 +13,7 @@
   replay-outage  verify the CAMS fill: hide 4 days before each forecast and score it (--days N)
   verify    data check: how much of the latest run is real; stores data_checks
   replay-rules  the evidence rules (D1, D6-D10) as of a past hour (--as-of), data up to it only; writes nothing
+  case-file <id>  one case in the PRD's shape (JSON), with its state history; id as 142 or DT-KE-0142
   all       init-db, seed, ingest, run
 """
 
@@ -27,7 +28,7 @@ import sys
 
 import pandas as pd
 
-from . import db, pipeline
+from . import casefile, db, pipeline
 from .config import WARDS, load_seed, load_settings
 
 
@@ -57,6 +58,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("verify")
     rr = sub.add_parser("replay-rules")
     rr.add_argument("--as-of", required=True, help="UTC hour, e.g. 2026-10-07T14:00Z; nothing after it is visible")
+    cf = sub.add_parser("case-file", help="one case in the PRD's shape, as JSON")
+    cf.add_argument("case_id", help="142 or DT-KE-0142")
     ro = sub.add_parser("replay-outage")
     ro.add_argument("--days", type=int, default=30)
     bt = sub.add_parser("backtest")
@@ -112,6 +115,13 @@ def main(argv: list[str] | None = None) -> int:
             as_of = pd.Timestamp(args.as_of)
             as_of = (as_of.tz_localize("UTC") if as_of.tzinfo is None else as_of.tz_convert("UTC")).floor("h")
             print(json.dumps(pipeline.replay_rules(conn, settings, as_of), indent=2, default=str, ensure_ascii=False))
+        if args.cmd == "case-file":
+            case_id = casefile.parse_id(args.case_id)
+            doc = casefile.export(conn, case_id) if case_id is not None else None
+            if doc is None:
+                print(f"No case {args.case_id}.", file=sys.stderr)
+                return 1
+            print(json.dumps(doc, indent=2, ensure_ascii=False))
         if args.cmd == "discover":
             print("discover:", json.dumps(pipeline.discover_sites(conn, settings), indent=2, default=str))
         if args.cmd == "backtest":

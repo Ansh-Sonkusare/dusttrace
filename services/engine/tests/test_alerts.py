@@ -69,3 +69,31 @@ def test_no_site_alert_for_a_case_referred_under_d10():
     s = case(has_relay=False, sensor_hot_hours=1, spike_hours=SPIKE, spike_receptors=["School"], non_construction=True)
     s.avoid_now = True
     assert not {"critical", "action"} & kinds(alerts.derive([s]))  # nothing is asked of the site
+
+
+# F11: a Node alert when PM rises at a school or hospital (issue #72).
+def school_node(pm10, host_kind="school", place="St. Xavier's School", node_id="node-xavier"):
+    return {"node_id": node_id, "place": place, "host_kind": host_kind, "ts": NOW.floor("h"), "pm10": pm10}
+
+
+def test_a_school_node_above_100_is_one_node_alert_naming_the_place_the_reading_and_the_action():
+    out = alerts.derive([], nodes=[school_node(146.4)])
+    assert [a.kind for a in out] == ["node"]
+    a = out[0]
+    assert a.title.startswith("St. Xavier's School:") and "146 µg/m³" in a.title and "from 17:30 IST" in a.title  # 12:00 UTC
+    assert a.node_id == "node-xavier" and a.site_id is None and a.case_id is None
+    assert "Tell the school to close windows and run purifiers" in a.action
+
+
+def test_a_node_at_or_below_100_raises_no_alert():
+    assert alerts.derive([], nodes=[school_node(100.0), school_node(62.0, node_id="node-b")]) == []
+
+
+def test_a_hospital_node_tells_the_hospital():
+    a = alerts.derive([], nodes=[school_node(131.0, host_kind="hospital", place="Holy Spirit Hospital")])[0]
+    assert a.title.startswith("Holy Spirit Hospital:") and "Tell the hospital" in a.action
+
+
+def test_a_measured_node_reading_comes_before_forecast_receptor_alerts():
+    out = alerts.derive([case(sensitive_avoid=[(SPIKE[0], "School")])], nodes=[school_node(150.0)])
+    assert [a.kind for a in out] == ["node", "receptor"]

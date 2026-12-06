@@ -12,7 +12,8 @@ import pandas as pd
 
 from .agent import Decision, SiteContext
 
-SEVERITY = ["critical", "action", "receptor", "sensor"]
+SEVERITY = ["critical", "action", "node", "receptor", "sensor"]
+NODE_ALERT_PM10 = 100.0  # µg/m³ in a DustTrace Node's latest hour at a school or hospital
 
 
 @dataclass
@@ -27,10 +28,11 @@ class SiteState:
 @dataclass
 class Alert:
     kind: str
-    site_id: str
+    site_id: str | None
     case_id: int | None
     title: str
     action: str
+    node_id: str | None = None
 
 
 def _ist(ts) -> str:
@@ -42,8 +44,15 @@ def site_label(site_id: str, name: str) -> str:
     return f"{site_id} · {name}" if len(site_id) <= 3 else name
 
 
-def derive(states: list[SiteState]) -> list[Alert]:
+def derive(states: list[SiteState], nodes: list[dict] = ()) -> list[Alert]:
+    """`nodes`: each DustTrace Node at a school or hospital with its latest hour (`db.school_node_hours`)."""
     out: list[Alert] = []
+    for n in nodes:
+        if n["pm10"] > NODE_ALERT_PM10:  # measured at the place itself, whichever site it came from
+            out.append(Alert("node", None, None,
+                             f"{n['place']}: PM10 {round(n['pm10'])} µg/m³ at its DustTrace Node in the hour from {_ist(n['ts'])} IST",
+                             f"Tell the {n['host_kind']} to close windows and run purifiers until the node reads "
+                             f"{round(NODE_ALERT_PM10)} µg/m³ or less.", node_id=n["node_id"]))
     for s in states:
         c, d = s.ctx, s.decision
         if d is None:
@@ -69,4 +78,4 @@ def derive(states: list[SiteState]) -> list[Alert]:
             out.append(Alert("sensor", c.site_id, s.case_id,
                              f"{name}: monitor not trusted ({round(c.trust)}/100)",
                              "Flagged for audit and added to the inspection list; its readings can't clear the site."))
-    return sorted(out, key=lambda a: (SEVERITY.index(a.kind), a.site_id))
+    return sorted(out, key=lambda a: (SEVERITY.index(a.kind), a.site_id or "", a.node_id or ""))

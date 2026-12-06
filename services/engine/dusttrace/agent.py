@@ -92,7 +92,11 @@ class SiteContext:
     pm_signature: str | None = None    # nearest real station's PM10/PM2.5 signature: coarse_work | coarse_night | fine | mixed
     pm_station: str | None = None      # that station's name, for the reasons
     dry_windy_hours: list = field(default_factory=list)  # forecast working hours, strong wind and dry ground (F10)
-    pending_requests: list = field(default_factory=list)  # {"action", "deadline"} not yet answered
+    pending_requests: list = field(default_factory=list)  # {"action", "deadline", "received"} not yet answered;
+    # received is False once an officer marks the reply not received
+    spike_p: float | None = None       # the highest P(PM10 > 100) among spike_hours
+    site_photo: str | None = None      # the site's reply to a photo request on its open case, as the officer read it:
+    # "problem" (it shows dust or its cause) or "in_order"
 
 
 @dataclass
@@ -126,10 +130,20 @@ class Decision:
     state: str
     stop_reason: str
     expired: list[str] = field(default_factory=list)
+    trigger_detail: dict[str, str] = field(default_factory=dict)  # what each trigger saw, for the case file
+
+
+IST = pd.Timedelta(hours=5.5)
 
 
 def _ist(ts: pd.Timestamp) -> str:
-    return (ts + pd.Timedelta(hours=5.5)).strftime("%H:%M")
+    return (ts + IST).strftime("%H:%M")
+
+
+def _span(hours: list) -> str:
+    """The IST span from the first hour's start to the last hour's end: "Fri 07:00–10:00 IST"."""
+    a, b = min(hours) + IST, max(hours) + pd.Timedelta(hours=1) + IST
+    return f"{a:%a %H:%M}–{b:%H:%M} IST" if a.date() == b.date() else f"{a:%a %H:%M}–{b:%a %H:%M} IST"
 
 
 def _act(action: str, reason: str, route: str | None = None, rule: str | None = None, **kw) -> Action:
@@ -212,13 +226,63 @@ def signals(c: SiteContext) -> list[str]:
         s.append("satellite change")
     if c.receptor_node_hot:
         s.append("receptor monitor")
+    if c.site_photo == "problem":  # the officer saw the dust, or its cause, in the photo the site sent
+        s.append("site photo")
     if not c.has_sensor and c.sensor_known:
         s.append("site registry")
     return s
 
 
+def settle(statuses: list[str]) -> tuple[str, str]:
+    """The state a case rests in, and why, from its actions as they stand (officer decisions and replies included)."""
+    if "proposed" in statuses:
+        return "APPROVAL_ROUTING", "Waiting for an officer to approve or decline the proposed actions."
+    if "requested" in statuses:
+        return "AWAITING_EVIDENCE", "Waiting for the requested evidence; nothing is assumed in the meantime."
+    return "VERIFYING", "Automatic actions are out; the next readings show whether PM fell."
+
+
+def details(c: SiteContext, triggers: list[str], overdue_why: str) -> dict[str, str]:
+    """What each trigger saw, in words, as of `c.now`."""
+    out = {}
+    if "forecast_spike" in triggers:
+        p = f"up to {c.spike_p:.2f}" if c.spike_p is not None else "at least 0.60"
+        out["forecast_spike"] = f"P(PM10 > 100) {p} in {_span(c.spike_hours)}; the plume reaches {', '.join(c.spike_receptors[:2])}"
+    if "receptor_downwind" in triggers:
+        names = sorted({n for _, n in c.sensitive_avoid})
+        out["receptor_downwind"] = (f"{', '.join(names[:3])} downwind in an Avoid window from "
+                                    f"{min(t for t, _ in c.sensitive_avoid) + IST:%a %H:%M} IST")
+    if "site_exceedance" in triggers:
+        out["site_exceedance"] = (f"site monitor above twice the ambient for {c.sensor_hot_hours} working "
+                                  f"{'hour' if c.sensor_hot_hours == 1 else 'hours'} in a row")
+    if "sensor_audit" in triggers:
+        out["sensor_audit"] = f"monitor trust {round(c.trust)}/100"
+    if "unsensored_site" in triggers:
+        out["unsensored_site"] = "active site with no dust monitor registered"
+    if "repeat_exceedance" in triggers:
+        out["repeat_exceedance"] = "; ".join(
+            ([f"PM10 above 100 µg/m³ at a station downwind on {c.exceedances_7d} days in 7"] if c.exceedances_7d >= 3 else [])
+            + ([f"{c.ignored_windows} ignored Safe-Work Windows"] if c.ignored_windows >= 2 else []))
+    if "citizen_report" in triggers:
+        out["citizen_report"] = f"{c.citizen_reports} resident {'report' if c.citizen_reports == 1 else 'reports'} in 7 days"
+    if "node_at_school_or_hospital" in triggers:
+        out["node_at_school_or_hospital"] = ("a DustTrace Node at a school or hospital read PM10 above 100 µg/m³ in the last "
+                                             "6 hours, in an hour this site's plume reached it")
+    if "satellite_find" in triggers:
+        out["satellite_find"] = "Sentinel-2 shows new bare ground at the site"
+    if "dry_windy" in triggers:
+        out["dry_windy"] = f"dry ground and wind of 5 m/s or more in {_span(c.dry_windy_hours)}"
+    if "evidence_overdue" in triggers:
+        out["evidence_overdue"] = overdue_why
+    return out
+
+
 def decide(c: SiteContext) -> Decision | None:
-    overdue = [r for r in c.pending_requests if pd.Timestamp(r["deadline"]) < c.now]
+    overdue = [r for r in c.pending_requests if r.get("received") is False or pd.Timestamp(r["deadline"]) < c.now]
+    refused = [r["action"] for r in overdue if r.get("received") is False]
+    late = [r["action"] for r in overdue if r["action"] not in refused]
+    overdue_why = "; ".join(([f"{', '.join(late)} not answered by its deadline"] if late else [])
+                            + ([f"{', '.join(refused)} marked not received"] if refused else []))
     triggers = []
     if c.spike_hours and c.spike_receptors:
         triggers.append("forecast_spike")
@@ -323,23 +387,34 @@ def decide(c: SiteContext) -> Decision | None:
     else:  # D1
         blocked = [a for a in final if a.action in ENFORCEMENT_FROM_CAUSE and a.rule != "D5"
                    and len(lines(sig, cause=a.rule in ("D8", "D9"))) < 2]
+        if c.site_photo == "problem":
+            notes.append("The photo the site sent shows a dust problem, as the officer read it, so it counts as a line "
+                         "of evidence of its own.")
         if blocked:
             final = [a for a in final if a not in blocked]
             ask = ("REQUEST_SITE_PHOTO", "a site photo") if c.has_sensor else ("REQUEST_SPOT_CHECK", "an officer spot check")
             basis = [s for s in sig if not ({a.rule for a in blocked} & {"D8", "D9"} and s in NOT_A_CAUSE)]
             one = ((" and ".join(basis) + ", which only place the site upwind") if len(basis) > 1
                    else (basis[0] if basis else "none"))
-            final.insert(0, _act(ask[0], f"D1: the case rests on one signal ({one}); "
-                                         f"{ask[1]} comes before any enforcement.",
-                                 deadline=c.now + EVIDENCE_DEADLINE))
-            notes.append(f"{', '.join(sorted({a.rule for a in blocked}))} enforcement rests on one signal "
-                         f"({one}), so under D1 {ask[1]} comes first.")
+            rules = ", ".join(sorted({a.rule for a in blocked}))
+            if ask[0] == "REQUEST_SITE_PHOTO" and c.site_photo:  # asked and answered: the photo shows nothing more
+                notes.append(f"The photo the site sent shows it in order, as the officer read it, so under D1 the {rules} "
+                             f"enforcement stays held back ({one}) and nothing more is asked.")
+            else:
+                final.insert(0, _act(ask[0], f"D1: the case rests on one signal ({one}); "
+                                             f"{ask[1]} comes before any enforcement.",
+                                     deadline=c.now + EVIDENCE_DEADLINE))
+                notes.append(f"{rules} enforcement rests on one signal ({one}), so under D1 {ask[1]} comes first.")
     expired = []
     if overdue:  # D7
         expired = [r["action"] for r in overdue]
         if not any(a.action == "ADD_TO_INSPECTION" for a in final):
-            final.insert(0, _act("ADD_TO_INSPECTION", f"D7: {', '.join(expired)} not answered by its deadline.", rule="D7"))
-        notes.append(f"No reply to {', '.join(expired)} by its deadline and none was assumed, so D7 adds an L1 inspection.")
+            final.insert(0, _act("ADD_TO_INSPECTION", f"D7: {overdue_why}.", rule="D7"))
+        if late:
+            notes.append(f"No reply to {', '.join(late)} by its deadline and none was assumed, so D7 adds an L1 inspection.")
+        if refused:
+            notes.append(f"The officer marked {', '.join(refused)} not received and none was assumed, so D7 adds an L1 "
+                         "inspection.")
     if c.non_construction and c.referred and not any(a.status in ("proposed", "requested") for a in final):
         final.insert(0, _act("CLOSE_NO_ACTION", "D10: already referred to MPCB or the right BMC department; "
                                                 "no action at the site."))
@@ -347,11 +422,7 @@ def decide(c: SiteContext) -> Decision | None:
 
     if any(a.action == "CLOSE_NO_ACTION" for a in final):
         state, stop = "DONE", "Closed with no action at the site: referred to MPCB or the right BMC department."
-    elif any(a.status == "proposed" for a in final):
-        state, stop = "APPROVAL_ROUTING", "Waiting for an officer to approve or decline the proposed actions."
-    elif any(a.status == "requested" for a in final):
-        state, stop = "AWAITING_EVIDENCE", "Waiting for the requested evidence; nothing is assumed in the meantime."
     else:
-        state, stop = "VERIFYING", "Automatic actions are out; the next readings show whether PM fell."
+        state, stop = settle([a.status for a in final])
     return Decision(c.site_id, triggers, sig, hyp, initial, final, " ".join(notes) or "No change: every rule's action stands.",
-                    state, stop, expired)
+                    state, stop, expired, details(c, triggers, overdue_why))

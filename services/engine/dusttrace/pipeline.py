@@ -284,7 +284,7 @@ def run(conn, settings: Settings) -> dict:
                                  for x in s.ctx.exceedance_days}}
         for s in states if s.ctx.exceedance_days or s.ctx.ignored_windows}
     conn.execute("update runs set metrics = metrics || %s where id=%s", (Jsonb(metrics_extra), run_id))
-    db.write_alerts(conn, run_id, alerts.derive(states))
+    db.write_alerts(conn, run_id, alerts.derive(states, db.school_node_hours(conn, ward_id, now_hour())))
     conn.commit()
 
     counts = pd.Series([h.status for h in hours]).value_counts().to_dict()
@@ -410,15 +410,17 @@ def respond(conn, ward_id: str, run_id: int, now: pd.Timestamp, hours, recs: pd.
             pm_station=sig["name"] if sig else None,
             dry_windy_hours=list(dry_windy or []),
             spike_hours=[h.ts for h in spikes],
+            spike_p=max((float(ward_p.get(h.ts, 0.0)) for h in spikes), default=None),
             spike_receptors=_unique(names[r] for h in spikes for r, _ in h.exposures),
             sensitive_avoid=_unique_pairs((h.ts, names[r]) for h in mine if h.status == "avoid" and h.sensitive_hit
                                           for r, c in h.exposures if kinds.get(r) in ("school", "hospital")),
             sensor_hot_hours=hot.get(s.id, 0),
             pending_requests=db.pending_requests(conn, s.id),
+            site_photo=db.site_photo(conn, s.id),
             **evidence[s.id],
         )
         decision = agent.decide(ctx)
-        case_id = db.write_case(conn, run_id, s.id, decision)
+        case_id = db.write_case(conn, run_id, s.id, decision, as_of=now)
         first = min((h for h in hours if h.site_id == s.id), key=lambda h: h.ts, default=None)
         states.append(alerts.SiteState(ctx, decision, case_id, s.id in accepted,
                                        avoid_now=first is not None and first.status == "avoid"))
@@ -607,22 +609,24 @@ def verify_actions(conn, ward_id: str, now: pd.Timestamp) -> dict:
             if r["verdict"] != "insufficient":
                 break
         conn.execute("""insert into verifications (action_id, case_id, site_id, action, station_id, node_id, window_start,
-                        window_end, during, baseline, change_pct, days, verdict, note, checked_at)
-                        values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                        window_end, during, baseline, change_pct, days, verdict, note, checked_at, cause)
+                        values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,
+                                (select hypotheses->0->>0 from cases where id = %s))
                         on conflict (action_id) do update set station_id=excluded.station_id, node_id=excluded.node_id,
                         during=excluded.during,
                         baseline=excluded.baseline, change_pct=excluded.change_pct, days=excluded.days,
-                        verdict=excluded.verdict, note=excluded.note, checked_at=excluded.checked_at""",
+                        verdict=excluded.verdict, note=excluded.note, checked_at=excluded.checked_at, cause=excluded.cause""",
                      (aid, cid, site_id, action, pick[0] if pick and pick[4] == "station" else None,
                       pick[0] if pick and pick[4] == "node" else None, start.to_pydatetime(), end.to_pydatetime(),
                       res["during"], res["baseline"], res["change_pct"], res["days"], res["verdict"], res["note"],
-                      now.to_pydatetime()))
+                      now.to_pydatetime(), cid))
         if res["verdict"] == "drop":
             why = (f"Verified: PM10 at {pick[1]} was {abs(res['change_pct']):.0f}% below comparable days "
                    f"after {action.replace('_', ' ').lower()}.")
             if conn.execute("""update cases set state='DONE', closed_at=now(), updated_at=now(), stop_reason=%s
                                where id=%s and closed_at is null""", (why, cid)).rowcount:
                 db.write_actions(conn, cid, "final", [agent.verified_close(why)])
+                db.record_state(conn, cid, "DONE", why, None)
         counts["checked"] += 1
         counts[res["verdict"]] += 1
     conn.commit()

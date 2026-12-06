@@ -298,3 +298,51 @@ def test_d1_a_missing_monitor_says_nothing_about_what_caused_the_dust():
     assert "station attribution" in acts["REQUEST_SPOT_CHECK"].reason
     d = agent.decide(ctx(site_id="D", has_sensor=False, has_relay=False, trust=None, exceedances_7d=3, citizen_reports=1))
     assert "ISSUE_NOTICE" in actions(d)
+
+
+# Issue #72: photo requests an officer answers, trigger details for the case file, and the state as it stands.
+def test_a_site_photo_the_officer_found_shows_a_problem_is_a_second_line_of_evidence():
+    d = agent.decide(ctx(exceedances_7d=3, exceedance_days=DAYS, site_photo="problem"))
+    assert "site photo" in d.signals
+    acts = actions(d)
+    assert acts["ISSUE_NOTICE"].status == "proposed" and "REQUEST_SITE_PHOTO" not in acts
+    assert d.state == "APPROVAL_ROUTING" and "photo" in d.what_changed and "dust problem" in d.what_changed
+
+
+def test_a_site_photo_showing_the_site_in_order_holds_enforcement_back_and_asks_nothing_more():
+    d = agent.decide(ctx(exceedances_7d=3, exceedance_days=DAYS, site_photo="in_order"))
+    assert "site photo" not in d.signals
+    acts = actions(d)
+    assert not {"ISSUE_NOTICE", "REQUEST_SITE_PHOTO", "REQUEST_SPOT_CHECK"} & set(acts)
+    assert d.state == "VERIFYING" and "in order" in d.what_changed
+
+
+def test_d7_a_photo_marked_not_received_escalates_without_waiting_for_its_deadline():
+    later = NOW + pd.Timedelta(hours=2)
+    d = agent.decide(ctx(exceedances_7d=3, pending_requests=[{"action": "REQUEST_SITE_PHOTO", "deadline": later, "received": False}]))
+    assert d.expired == ["REQUEST_SITE_PHOTO"] and actions(d)["ADD_TO_INSPECTION"].rule == "D7"
+    assert "not received" in actions(d)["ADD_TO_INSPECTION"].reason
+    assert "not received" in d.what_changed and "none was assumed" in d.what_changed
+    waiting = agent.decide(ctx(exceedances_7d=3, pending_requests=[{"action": "REQUEST_SITE_PHOTO", "deadline": later, "received": None}]))
+    assert waiting.expired == [] and "ADD_TO_INSPECTION" not in actions(waiting)  # no reply yet, deadline ahead
+
+
+def test_every_trigger_comes_with_its_detail():
+    d = agent.decide(ctx(trust=30.0, spike_hours=SPIKE, spike_receptors=["St. Xavier's School"], spike_p=0.78,
+                         sensitive_avoid=[(SPIKE[0], "Nanavati Hospital")], sensor_hot_hours=2, citizen_reports=2,
+                         exceedances_7d=3, exceedance_days=DAYS, sensitive_node_hot=True, receptor_node_hot=True,
+                         satellite_active=True, dry_windy_hours=SPIKE,
+                         pending_requests=[{"action": "REQUEST_SITE_PHOTO", "deadline": NOW - pd.Timedelta(hours=1)}]))
+    assert set(d.trigger_detail) == set(d.triggers) and len(d.triggers) >= 10 and all(d.trigger_detail.values())
+    spike = d.trigger_detail["forecast_spike"]
+    assert "0.78" in spike and "07:00" in spike and "St. Xavier's School" in spike
+    assert "Nanavati Hospital" in d.trigger_detail["receptor_downwind"]
+    assert "30/100" in d.trigger_detail["sensor_audit"] and "3 days" in d.trigger_detail["repeat_exceedance"]
+    assert "REQUEST_SITE_PHOTO" in d.trigger_detail["evidence_overdue"]
+
+
+def test_the_resting_state_follows_the_actions_as_they_stand():
+    assert agent.settle(["done", "requested", "proposed"])[0] == "APPROVAL_ROUTING"
+    assert agent.settle(["done", "sent", "requested"])[0] == "AWAITING_EVIDENCE"
+    state, why = agent.settle(["done", "approved", "declined", "answered", "expired"])
+    assert state == "VERIFYING" and why
