@@ -429,7 +429,7 @@ def write_trajectories(conn, run_id: int, lines) -> None:
         cur.executemany(
             """insert into back_trajectories (run_id, station_id, ts, p_exceed, geom, sites)
                values (%s,%s,%s,%s, st_setsrid(st_geomfromgeojson(%s), 4326), %s)""",
-            [(run_id, t.station_id, t.ts.to_pydatetime(), t.p_exceed,
+            [(run_id, t.station_id, t.ts.to_pydatetime(), round(t.p_exceed, 4),  # real can't hold 1e-60
               json.dumps({"type": "LineString", "coordinates": [[round(lon, 6), round(lat, 6)] for lat, lon in t.path]}),
               json.dumps(t.passes)) for t in lines if len(t.path) >= 2],
         )
