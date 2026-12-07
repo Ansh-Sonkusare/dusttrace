@@ -6,6 +6,8 @@ import type { DayRow, InputChange } from "./forecastDays";
 import type { StationPmRow } from "./stationPm";
 import { FIX_ACTIONS, type FixRow } from "./cases";
 import type { MarkCount } from "./photoLabel";
+import type { Replays } from "./replay";
+import type { DiscoveryScore } from "./satellite";
 
 export type Status = "go" | "caution" | "avoid";
 
@@ -54,6 +56,9 @@ export interface WindowRow {
 }
 export interface PlumeRow { site_id: string; ts: string; geojson: string | null; max_conc: number }
 export interface WxRow { ts: string; wind_speed: number; wind_dir: number; blh: number }
+// A station's back-trajectory in one of the hours the inspection ranking reads (migration 0028): the sites it passes
+// over or near in a likely-spike hour, how far up the line and how far off it.
+export interface TrajectoryRow { station_id: string; ts: string; p_exceed: number; geojson: string; sites: { site_id: string; along_m: number; cross_m: number }[] }
 
 const iso = (d: unknown) => new Date(d as string).toISOString();
 
@@ -216,6 +221,14 @@ export async function getPlumes(runId: number): Promise<PlumeRow[]> {
     [runId],
   );
   return r.map((p) => ({ ...p, ts: iso(p.ts) }));
+}
+
+export async function getTrajectories(runId: number): Promise<TrajectoryRow[]> {
+  const r = await q<TrajectoryRow>(
+    "select station_id, ts, p_exceed, st_asgeojson(geom, 6) as geojson, sites from back_trajectories where run_id=$1 order by ts, station_id",
+    [runId],
+  );
+  return r.map((t) => ({ ...t, ts: iso(t.ts) }));
 }
 
 export async function getWeather(fromTs: string, hours = 48): Promise<WxRow[]> {
@@ -514,12 +527,13 @@ export interface Backtest {
   daily: { ward?: Record<string, BtDay>; stations?: Record<string, BtDay>;
            window?: { ward_days: number; ward_exceed_days: number; station_days: number; station_exceed_days: number } } | null;
   spike_day: { day: string; actual_mean: number; issued_at: string | null; lead_hours?: number; forecast_mean?: number; p_exceed_max?: number; flagged?: boolean } | null;
+  replays: Replays | null; // null for back-tests stored before the replays (migration 0028)
   note: string | null;
 }
 
 export async function getLatestBacktest(kind: "standard" | "outage_replay" = "standard"): Promise<Backtest | null> {
   const r = await q<Backtest>(
-    `select id, created_at, data_mode, stations, train_end, test_end, origins, metrics, spike_day, daily, note
+    `select id, created_at, data_mode, stations, train_end, test_end, origins, metrics, spike_day, daily, replays, note
        from backtests where ward_id=$1 and kind=$2 order by created_at desc limit 1`, [await ward(), kind]);
   return r[0] ? { ...r[0], created_at: iso(r[0].created_at), train_end: iso(r[0].train_end), test_end: iso(r[0].test_end) } : null;
 }
@@ -547,6 +561,15 @@ export async function getCandidates(limit = 8): Promise<{ unmatched: Candidate[]
     matched: [...new Set(rows.filter((r) => r.site_id).map((r) => r.site_id as string))].sort(),
     total: rows.length,
   };
+}
+
+// How the latest Sentinel-2 discovery run scored against its reference (F2, migration 0028).
+export async function getDiscoveryScore(): Promise<DiscoveryScore | null> {
+  const r = await q<DiscoveryScore>(
+    `select ran_at, scene_before, scene_after, reference, candidates, near_osm, near_confirmed, rejected, unchecked, osm_sites,
+            osm_found, precision, recall
+       from discovery_runs where ward_id=$1 order by ran_at desc, id desc limit 1`, [await ward()]);
+  return r[0] ? { ...r[0], ran_at: iso(r[0].ran_at) } : null;
 }
 
 export interface DataCheck {

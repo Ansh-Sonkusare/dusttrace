@@ -1,6 +1,7 @@
 """Database integration tests. They need TEST_DATABASE_URL (Postgres + PostGIS) and skip without it."""
 
 import json
+import re
 
 import numpy as np
 import psycopg
@@ -258,6 +259,31 @@ def test_the_ranking_reads_the_latest_dust_scores(conn, settings):
     assert one(conn, "select count(*) from dust_scores where run_id=%s and site_id='rep-7'", (second,))[0] == 1
     # The run's own scores are written after the ranking, so the next run reads these, not run one's.
     assert one(conn, "select count(*) from dust_scores where run_id=%s", (second,))[0] == len(rows)
+
+
+def test_run_stores_each_station_s_back_trajectory_as_the_ranking_read_it(conn, settings):
+    pipeline.ingest(conn, settings, mode="synthetic", days=60)
+    out = pipeline.run(conn, settings)
+    rid, t0 = out["run_id"], pd.Timestamp(out["issued_at"])
+    rows = conn.execute("""select s.name, t.ts, t.p_exceed, st_x(st_startpoint(t.geom)) - s.lon, st_y(st_startpoint(t.geom)) - s.lat,
+                                  st_npoints(t.geom), t.sites
+                             from back_trajectories t join stations s on s.id = t.station_id where t.run_id=%s""", (rid,)).fetchall()
+    assert len(rows) == 24 * len(out["stations"])  # each station, each hour the ranking reads
+    assert {r[1] for r in rows} == {t0 + pd.Timedelta(hours=h) for h in range(1, 25)}
+    assert all(abs(r[3]) < 1e-9 and abs(r[4]) < 1e-9 and r[5] >= 2 for r in rows)  # from the station, upwind
+    assert all(r[6] == [] for r in rows if r[2] < 0.4)
+    upwind = 0
+    for site, reasons in conn.execute("select site_id, reasons from inspection_rank where run_id=%s", (rid,)).fetchall():
+        hours = {r[1] for r in rows if any(x["site_id"] == site for x in r[6])}
+        said = next((x for x in reasons if x.startswith("Sits upwind of")), None)
+        if said is None:
+            continue
+        upwind += 1
+        m = re.match(r"Sits upwind of (.+) for (\d+) likely-spike hours?(?:, and of other stations for (\d+))?\.", said)
+        station, n, rest = m.group(1), int(m.group(2)), int(m.group(3) or 0)
+        assert n + rest == len(hours)
+        assert len({r[1] for r in rows if r[0] == station and any(x["site_id"] == site for x in r[6])}) >= n
+    assert upwind  # demo site A sits upwind of a station in the synthetic winter
 
 
 def _case_actions(conn, site):
@@ -524,15 +550,22 @@ def test_upwind_sites_use_real_sites_only(conn, settings):
     assert t[0] == pytest.approx(3.0) and t[180] == 0  # 3 ha about 530 m north of the station
 
 
-def test_backtest_uses_only_real_stations_when_there_are_some(conn, settings):
+def test_backtest_uses_only_real_stations_and_replays_their_days_above_100(conn, settings):
     pipeline.ingest(conn, settings, mode="synthetic", days=90)
     db.upsert_station(conn, {"id": "openaq-9", "name": "Real", "source": "openaq", "lat": 19.11, "lon": 72.86}, "K-East")
     ts = pd.date_range(end=pipeline.now_hour(), periods=24 * 80, freq="h", tz="UTC")
-    wave = 80 + 30 * np.sin(np.arange(len(ts)) / 24 * 2 * np.pi)
+    wave = 110 + 30 * np.sin(np.arange(len(ts)) / 24 * 2 * np.pi)  # every day's mean is 110
     db.write_readings(conn, pd.DataFrame({"station_id": "openaq-9", "ts": ts, "pm10": wave, "pm25": None}), synthetic=False)
     out = pipeline.backtest(conn, settings, days=10)
     assert out["stations"] == ["openaq-9"]
     assert out["data_mode"] == "mixed"  # real readings, synthetic weather
+    replays = one(conn, "select replays from backtests where id=%s", (out["id"],))[0]
+    assert replays["quiet"] == {"days": 0, "flagged": 0}  # no day stayed at or below 100
+    # 9 whole IST days in the window; the first began 18.5 h into it, before any forecast was 24 h old
+    assert len(replays["days"]) == 8 and len(replays["without_forecast"]) == 1
+    for d in replays["days"]:
+        assert pd.Timestamp(d["issued_at"]) <= pd.Timestamp(d["starts_at"]) - pd.Timedelta(hours=24)
+        assert len(d["hours"]) == 24 and d["measured_mean"] == pytest.approx(110, abs=1)
 
 
 def test_run_records_when_real_station_data_stops(conn, settings):
@@ -556,6 +589,46 @@ def test_satellite_candidates_are_stored_and_reach_the_agent(conn, settings):
     pipeline.run(conn, settings)
     acts = _case_actions(conn, "D")
     assert ("REGISTER_UNSENSORED_SITE", "D6") in acts and ("REQUEST_SPOT_CHECK", "D1") not in acts
+
+
+SCORE = "select candidates, near_osm, near_confirmed, rejected, unchecked, osm_sites, osm_found, precision, recall, reference " \
+        "from discovery_runs where ward_id='K-East' order by id desc limit 1"
+
+
+def test_a_discovery_run_stores_its_precision_and_recall_against_a_named_reference(conn, settings, monkeypatch):
+    from dusttrace import discover
+    db.upsert_sites(conn, [{"id": "osm-way-1", "name": "Mapped works", "activity": "excavation", "lat": 19.1150, "lon": 72.8622,
+                            "area_m2": 30000, "source": "osm"},
+                           {"id": "osm-way-2", "name": "Mapped tower", "activity": "structure", "lat": 19.1350, "lon": 72.8880,
+                            "area_m2": 20000, "source": "osm"}], "K-East")
+    conn.commit()
+    found = [{"lat": 19.1151, "lon": 72.8623, "area_m2": 9000},   # on a mapped area
+             {"lat": 19.1100, "lon": 72.8800, "area_m2": 8000},   # nobody has looked yet
+             {"lat": 19.0950, "lon": 72.8600, "area_m2": 7000},
+             {"lat": 19.1172, "lon": 72.8563, "area_m2": 6000},   # on demo site A: a demo position is no reference
+             {"lat": 19.1300, "lon": 72.8400, "area_m2": 5000}]   # outside the ward's boundary
+    monkeypatch.setattr(discover, "discover", lambda bbox, sites, after, before: {
+        "after": "S2B_43QBV_20260210_0_L2A", "before": "S2A_43QBV_20250205_0_L2A", "candidates": discover.match(found, sites)})
+
+    pipeline.discover_sites(conn, settings)
+    row = one(conn, SCORE)
+    assert row[:7] == (4, 1, 0, 0, 3, 2, 1) and row[7] == pytest.approx(0.25) and row[8] == pytest.approx(0.5)
+    assert "OpenStreetMap" in row[9] and "officer" in row[9]
+
+    # An officer confirms one candidate (it becomes a site) and rejects another; the next run counts both verdicts.
+    a, b = (one(conn, "select id from site_candidates where abs(lat - %s) < 1e-6", (lat,))[0] for lat in (19.1100, 19.0950))
+    conn.execute("""insert into sites (id, name, activity, lat, lon, ward_id, area_m2, sensor_status, demo, source)
+                    values (%s, 'Found from satellite', 'excavation', 19.11, 72.88, 'K-East', 8000, 'not_connected', false,
+                            'satellite')""", (f"sat-{a}",))
+    conn.execute("update site_candidates set status='confirmed', site_id=%s where id=%s", (f"sat-{a}", a))
+    conn.execute("update site_candidates set status='rejected' where id=%s", (b,))
+    conn.commit()
+    pipeline.discover_sites(conn, settings)
+    second = one(conn, SCORE)
+    assert second[:7] == (4, 1, 1, 1, 1, 2, 1) and second[7] == pytest.approx(0.5) and second[8] == pytest.approx(0.5)
+    pipeline.discover_sites(conn, settings)
+    assert one(conn, SCORE) == second  # the same scenes and verdicts give the same numbers
+    assert one(conn, "select count(*) from discovery_runs")[0] == 3
 
 
 def _real_with_cams(conn, stale_hours, days=70):

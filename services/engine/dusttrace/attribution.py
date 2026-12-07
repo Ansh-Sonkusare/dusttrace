@@ -35,6 +35,7 @@ SPIKE_P = 0.4        # forecast hours below this exceedance probability don't co
 BACK_HOURS = 3       # how far back each trajectory goes
 SIGMA_M = 250.0      # trajectory half-width near the station; widens with distance
 DECAY_M = 3000.0     # nearer sources matter more
+PASSES = 0.1         # p × closeness above this: the line passes over or near the site, and the hour counts for it
 # D8: the site's own modelled plume must add at least this at the station in the measured weather; the same
 # increment that puts a school, hospital or home into Caution (Settings.caution_threshold).
 ADDED_MIN = 15.0
@@ -65,9 +66,11 @@ def _xy(lat0: float, lon0: float, lat: float, lon: float) -> tuple[float, float]
 
 def back_trajectory(lat: float, lon: float, wx: pd.DataFrame) -> list[tuple[float, float]]:
     """Points (lat, lon) the air passed through, starting at the station and stepping back one hour
-    at a time through `wx` (chronological; the last row is the arrival hour)."""
+    at a time through `wx` (chronological; the last row is the arrival hour). It stops at an hour without wind."""
     pts = [(lat, lon)]
     for w in wx.iloc[::-1].itertuples():
+        if pd.isna(w.wind_speed) or pd.isna(w.wind_dir):
+            break
         d = float(w.wind_speed) * 3600.0
         b = math.radians(float(w.wind_dir))  # the wind comes FROM here, so the air came from here
         north, east = d * math.cos(b), d * math.sin(b)
@@ -99,35 +102,62 @@ def _along_cross(pts: list[tuple[float, float]], lat: float, lon: float) -> tupl
     return best
 
 
-def upwind_details(sites: list[dict], stations: list[dict], wx: pd.DataFrame, p_exceed: pd.Series) -> dict:
-    """Per site: exposure 0-1 (mean over the forecast hours of p × closeness to the nearest station
-    back-trajectory), the station it most often sits upwind of, and how many likely-spike hours."""
+@dataclass
+class Trajectory:
+    """One station's back-trajectory arriving at `ts`. `weights` (p × closeness, hours with p >= SPIKE_P only) feed
+    the upwind score; `passes` are the sites it passes over or near (weight above PASSES), as the map marks them."""
+    station_id: str
+    station: str
+    ts: pd.Timestamp
+    p_exceed: float
+    path: list[tuple[float, float]]
+    weights: dict[str, float] = field(default_factory=dict)
+    passes: list[dict] = field(default_factory=list)
+
+
+def back_trajectories(sites: list[dict], stations: list[dict], wx: pd.DataFrame, p_exceed: pd.Series) -> list[Trajectory]:
+    """Each station's back-trajectory at each hour of `wx` (BACK_HOURS of wind up to it), hour by hour."""
     wx = wx.sort_values("ts").reset_index(drop=True)
-    best: dict[str, dict] = {s["id"]: {} for s in sites}  # site -> ts -> (p × closeness, station name)
+    out = []
     for i, w in wx.iterrows():
-        p = float(p_exceed.get(pd.Timestamp(w["ts"]), 0.0))
-        if p < SPIKE_P:
-            continue
+        ts = pd.Timestamp(w["ts"])
+        p = float(p_exceed.get(ts, 0.0))
         window = wx.iloc[max(0, i - BACK_HOURS + 1): i + 1]
         for st in stations:
-            traj = back_trajectory(st["lat"], st["lon"], window)
-            for s in sites:
-                ac = _along_cross(traj, s["lat"], s["lon"])
+            t = Trajectory(st["id"], st.get("name", st["id"]), ts, p, back_trajectory(st["lat"], st["lon"], window))
+            for s in sites if p >= SPIKE_P else []:
+                ac = _along_cross(t.path, s["lat"], s["lon"])
                 if ac is None:
                     continue
                 along, cross = ac
                 sigma = SIGMA_M + 0.15 * along
-                v = p * math.exp(-cross ** 2 / (2 * sigma ** 2)) * math.exp(-along / DECAY_M)
-                if v > best[s["id"]].get(w["ts"], (0.0, None))[0]:
-                    best[s["id"]][w["ts"]] = (v, st.get("name", st["id"]))
+                t.weights[s["id"]] = v = p * math.exp(-cross ** 2 / (2 * sigma ** 2)) * math.exp(-along / DECAY_M)
+                if v > PASSES:
+                    t.passes.append({"site_id": s["id"], "along_m": round(along), "cross_m": round(cross)})
+            out.append(t)
+    return out
+
+
+def upwind_details(sites: list[dict], lines: list[Trajectory]) -> dict:
+    """Per site: exposure 0-1 (mean over the hours of p × closeness to the nearest station's back-trajectory), the
+    station it most often sits upwind of, the likely-spike hours it does (the hours a line passes it), and how many
+    of those it sits on that station's line."""
+    best: dict[str, dict] = {s["id"]: {} for s in sites}  # site -> ts -> (p × closeness, station name)
+    for ln in lines:
+        for sid, v in ln.weights.items():
+            if v > best[sid].get(ln.ts, (0.0, None))[0]:
+                best[sid][ln.ts] = (v, ln.station)
+    n = len({ln.ts for ln in lines})
     out = {}
     for s in sites:
         hours = best[s["id"]]
-        strong = [name for v, name in hours.values() if v > 0.1]
+        strong = [name for v, name in hours.values() if v > PASSES]
+        station = max(set(strong), key=strong.count) if strong else None
         out[s["id"]] = {
-            "exposure": round(sum(v for v, _ in hours.values()) / max(len(wx), 1), 4),
+            "exposure": round(sum(v for v, _ in hours.values()) / max(n, 1), 4),
             "hours": len(strong),
-            "station": max(set(strong), key=strong.count) if strong else None,
+            "station": station,
+            "station_hours": strong.count(station),
         }
     return out
 
@@ -208,7 +238,7 @@ def by_ist_day(hours: list[dict]) -> dict[str, list[dict]]:
 
 
 def upwind_exposure(sites: list[dict], stations: list[dict], wx: pd.DataFrame, p_exceed: pd.Series) -> dict:
-    return {k: v["exposure"] for k, v in upwind_details(sites, stations, wx, p_exceed).items()}
+    return {k: v["exposure"] for k, v in upwind_details(sites, back_trajectories(sites, stations, wx, p_exceed)).items()}
 
 
 def _plural(n: int, word: str) -> str:
@@ -229,8 +259,8 @@ ORDER = {"top": 0, None: 1, "fewer_visits": 2}
 
 def rank(rows: list[dict], weights: dict = WEIGHTS) -> list[Ranked]:
     """`rows`: site_id, name, upwind (0-1), trust (0-100 or None), has_sensor, and optionally reports,
-    violations, upwind_station, upwind_hours, dust_score (latest stored, or None). Returns sites in
-    inspection order."""
+    violations, upwind_station, upwind_hours and upwind_station_hours (the hours upwind of that station; the
+    rest were upwind of others), dust_score (latest stored, or None). Returns sites in inspection order."""
     out = []
     for r in rows:
         trust, has = r.get("trust"), bool(r.get("has_sensor"))
@@ -242,9 +272,11 @@ def rank(rows: list[dict], weights: dict = WEIGHTS) -> list[Ranked]:
             "unsensored": weights["unsensored"] * (0.0 if has or not r.get("sensor_known", True) else 1.0),
             "violations": weights["violations"] * min(violations / 2, 1),
         }
+        hours = int(r.get("upwind_hours") or 0)
+        at = int(r.get("upwind_station_hours", hours) or 0)
         say = {
-            "upwind": f"Sits upwind of {r.get('upwind_station') or 'a station'} for "
-                      f"{_plural(int(r.get('upwind_hours') or 0), 'likely-spike hour')}.",
+            "upwind": f"Sits upwind of {r.get('upwind_station') or 'a station'} for {_plural(at, 'likely-spike hour')}"
+                      + (f", and of other stations for {hours - at}." if hours > at else "."),
             "trust": f"Its dust monitor scores {round(float(trust or 0))}/100.",
             "reports": f"{_plural(reports, 'citizen report')} this week.",
             "unsensored": "Active site with no dust monitor.",
