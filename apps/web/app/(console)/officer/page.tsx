@@ -39,15 +39,15 @@ export default async function OfficerPage({ searchParams }: { searchParams: Prom
         <OfficerApp ward={ward.id} stops={stops} start={start} boundary={ward.boundary ?? null} logged={logged} shell={shell} />
         {!shell && <section className="panel">
           <div className="ph"><h2>Logged recently</h2></div>
-          <div className="pb scroll-x">
+          <div className="pb">
             {recent.length === 0 ? <p className="small muted">No outcomes logged yet.</p> : (
-              <table className="tbl"><thead><tr><th>When</th><th>Site</th><th>Outcome</th><th>Photo</th><th>Note</th></tr></thead>
+              <div className="scroll-x"><table className="tbl"><thead><tr><th>When</th><th>Site</th><th>Outcome</th><th>Photo</th><th>Note</th></tr></thead>
                 <tbody>{recent.map((x) => (
                   <tr key={x.id}><td>{dayHour(x.at)}</td><td>{siteLabel(x.site_id, x.site_name)}</td>
                     <td>{OUTCOMES[x.outcome as keyof typeof OUTCOMES] ?? x.outcome}</td>
                     <td>{x.photo ? <a href={`/api/inspection-photos/${x.id}`} target="_blank" rel="noreferrer">Photo</a> : <span className="muted">None</span>}</td>
                     <td className="muted">{x.note}</td></tr>
-                ))}</tbody></table>
+                ))}</tbody></table></div>
             )}
           </div>
         </section>}

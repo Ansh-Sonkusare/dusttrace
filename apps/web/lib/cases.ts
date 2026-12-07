@@ -1,5 +1,6 @@
 // Cases (PRD F12): the officer's answer to a photo request, and which fix works for which cause. Pure, unit-tested.
 import type { Parsed } from "./officer";
+import { siteLabel } from "./sites";
 
 export const PHOTO_REPLY = {
   problem: "Received: shows a dust problem",
@@ -56,3 +57,8 @@ export function fixTable(rows: FixRow[]): FixTable {
     }),
   };
 }
+
+// How the Cases page names a case's site, in its heading and its fix checks: the demo sites A–F carry the "Demo" tag
+// that Sites and Inspect today show.
+export const caseSite = (c: { site_id: string; site_name: string; demo: boolean }) =>
+  ({ label: siteLabel(c.site_id, c.site_name), tag: c.demo ? "Demo" : null });

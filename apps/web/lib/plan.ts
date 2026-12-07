@@ -32,3 +32,16 @@ export function mistSchedule(rows: { ts: string; status: string }[]): { from: st
 export function planSecret(): string | null {
   return process.env.PLAN_SECRET ?? (process.env.NODE_ENV === "production" ? null : "dev-only-plan-secret");
 }
+
+const DATA_NOTICE: Record<string, string> = {
+  filled: "The station feed is behind, so this forecast starts from real CPCB stations whose latest hours are filled from Copernicus CAMS. "
+    + "Filled hours are less accurate than measured ones.",
+  mixed: "This forecast uses partly synthetic station data or weather, so treat the plan as a demonstration.",
+  synthetic: "This forecast uses synthetic station data and weather, so treat the plan as a demonstration.",
+};
+
+// The plan's honesty notices: "demo" only for a demo site (sites.demo), and the run's data, when it isn't live, on its own.
+export function planNotices(site: { demo: boolean }, dataMode: string): string[] {
+  return [...(site.demo ? ["Demo site for the DustTrace prototype, at an approximate position."] : []),
+          ...(DATA_NOTICE[dataMode] ? [DATA_NOTICE[dataMode]] : [])];
+}

@@ -48,7 +48,7 @@ export default async function PublicMapPage() {
           <section className="panel">
             <div className="ph"><h2>{sites.length} {sites.length === 1 ? "site" : "sites"}</h2><span className="meta">Lowest score first</span></div>
             <div className="pb">
-              <table className="tbl">
+              <div className="scroll-x"><table className="tbl">
                 <thead><tr><th>Site</th><th>Dust Score</th></tr></thead>
                 <tbody>
                   {[...sites].sort((a, b) => a.score - b.score || a.name.localeCompare(b.name)).map((s) => {
@@ -61,7 +61,7 @@ export default async function PublicMapPage() {
                     );
                   })}
                 </tbody>
-              </table>
+              </table></div>
             </div>
           </section>
         </>

@@ -207,8 +207,10 @@ def site_increment(spec: SensorSpec, wx: pd.DataFrame) -> np.ndarray:
 
 
 def _window(wx: pd.DataFrame, as_of: pd.Timestamp, days: int) -> pd.DataFrame:
+    """The weather for the station hours in the `days` before `as_of`, by station hour (`plume.by_station_hour`)."""
+    w = plume.by_station_hour(wx)
     start = as_of.floor("h") - pd.Timedelta(days=days)
-    return wx[(wx["ts"] > start) & (wx["ts"] <= as_of)].reset_index(drop=True)
+    return w[(w["ts"] > start) & (w["ts"] <= as_of)].reset_index(drop=True)
 
 
 def simulate(specs: list[SensorSpec], ambient: Ambient, wx: pd.DataFrame, as_of: pd.Timestamp,
