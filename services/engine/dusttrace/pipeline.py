@@ -596,12 +596,12 @@ def verify_actions(conn, ward_id: str, now: pd.Timestamp) -> dict:
     for aid, cid, site_id, action, at, lat, lon in todo:
         start = pd.Timestamp(at).floor("h")
         end = start + pd.Timedelta(hours=effect.WINDOW_H)
-        wd = db.read_frame(conn, """select ts, wind_dir from weather_hourly where ward_id=%s and ts > %s and ts < %s
+        wd = db.read_frame(conn, """select ts, wind_dir from weather_hourly where ward_id=%s and ts > %s and ts <= %s
                                      order by ts""", (ward_id, (start - pd.Timedelta(days=effect.LOOKBACK_DAYS + 1)).to_pydatetime(),
                                                       end.to_pydatetime()))
         wd["ts"] = pd.to_datetime(wd["ts"], utc=True)
         wind = wd.set_index("ts")["wind_dir"].astype(float)
-        w_now = wind[(wind.index >= start) & (wind.index < end)]
+        w_now = effect.window_wind(wind, start, end)
         site = (float(lat), float(lon))
         near = sorted((effect.km(site, (float(s[2]), float(s[3]))), s) for s in monitors)
         downwind = [s for d, s in near if d <= effect.REACH_KM and len(w_now)

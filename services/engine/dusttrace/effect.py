@@ -14,6 +14,8 @@ import math
 import numpy as np
 import pandas as pd
 
+from . import plume
+
 DROP = 0.10           # at least 10% below comparable days
 SECTOR = 45.0         # degrees either side of the window's mean wind
 LOOKBACK_DAYS = 21
@@ -49,6 +51,13 @@ def downwind(site: tuple[float, float], station: tuple[float, float], wind_from_
     return _ang(bearing(site, station), (wind_from_deg + 180) % 360) <= SECTOR
 
 
+def window_wind(wind_dir: pd.Series, start: pd.Timestamp, end: pd.Timestamp) -> pd.Series:
+    """The measured wind for the station hours from `start` up to `end`: each hour's is the instant in its middle
+    (`plume.READING_TO_WEATHER` after its label). `wind_dir` is indexed by instant, as stored."""
+    lag = plume.READING_TO_WEATHER
+    return wind_dir[(wind_dir.index >= start + lag) & (wind_dir.index < end + lag)]
+
+
 def assess(pm10: pd.Series, wind_dir: pd.Series, window: tuple[pd.Timestamp, pd.Timestamp]) -> dict:
     start, end = window
     in_w = (pm10.index >= start) & (pm10.index < end)
@@ -57,13 +66,13 @@ def assess(pm10: pd.Series, wind_dir: pd.Series, window: tuple[pd.Timestamp, pd.
     base = {"during": None, "baseline": None, "change_pct": None, "days": 0}
     if len(during) < MIN_COVERAGE * hours:
         return {**base, "verdict": "insufficient", "note": "no readings in the window"}
-    wd_w = wind_dir[(wind_dir.index >= start) & (wind_dir.index < end)]
+    wd_w = window_wind(wind_dir, start, end)
     sector = _mean_dir(wd_w) if len(wd_w.dropna()) else None
     vals = []
     for d in range(1, LOOKBACK_DAYS + 1):
         s, e = start - pd.Timedelta(days=d), end - pd.Timedelta(days=d)
         p = pm10[(pm10.index >= s) & (pm10.index < e)].dropna()
-        w = wind_dir[(wind_dir.index >= s) & (wind_dir.index < e)].dropna()
+        w = window_wind(wind_dir, s, e).dropna()
         if len(p) < MIN_COVERAGE * hours or w.empty or sector is None or _ang(_mean_dir(w), sector) > SECTOR:
             continue
         vals.append(float(p.mean()))

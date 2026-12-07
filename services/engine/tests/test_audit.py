@@ -12,8 +12,9 @@ STATION = audit.Station("s1", "Test station", 19.117, 72.866)  # about 1 km east
 
 @pytest.fixture(scope="module")
 def env():
-    wx = synthetic.weather(T0 - pd.Timedelta(days=15), T0)
-    rd = synthetic.readings(wx, ["s1"])
+    # As in a run, the weather reaches past the newest station hour: that hour's weather is the instant in its middle.
+    wx = synthetic.weather(T0 - pd.Timedelta(days=15), T0 + pd.Timedelta(hours=1))
+    rd = synthetic.readings(wx[wx["ts"] <= T0], ["s1"])
     pm = rd.set_index("ts")["pm10"].interpolate(limit_direction="both")
     return wx, audit.Ambient((STATION,), pm.to_frame("s1"))
 
@@ -79,6 +80,20 @@ def test_simulated_readings_are_deterministic(env):
     b = audit.simulate([spec()], amb, wx, T0 - pd.Timedelta(hours=3))
     both = a.merge(b, on=["sensor_id", "ts"])
     assert len(both) > 100 and (both["pm10_x"] - both["pm10_y"]).abs().max() < 1e-6
+
+
+def test_a_sensor_hour_is_built_in_the_wind_at_its_middle(env):
+    # Issue #66: the sensor stands on a station hour stored at T, which runs from T+0:30 to T+1:30 UTC; Open-Meteo's
+    # wind at T is the instant T. The sensor sits east of the site, so only a west wind brings the site's dust to it.
+    wx, amb = env
+    hour = T0 - pd.Timedelta(hours=4)  # 13:30-14:30 IST, the site at work
+
+    def sensor_at_hour(west_at):
+        w = wx.assign(wind_dir=90.0, wind_speed=2.0)
+        w.loc[w["ts"] == west_at, "wind_dir"] = 270.0
+        return audit.simulate([spec()], amb, w, T0).set_index("ts").loc[hour, "pm10_true"]
+
+    assert sensor_at_hour(hour + pd.Timedelta(hours=1)) > sensor_at_hour(hour) + 50
 
 
 def test_checks_without_enough_data_pass_and_store_as_null(env):

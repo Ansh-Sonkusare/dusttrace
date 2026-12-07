@@ -21,9 +21,14 @@ import math
 from dataclasses import dataclass
 
 import numpy as np
+import pandas as pd
 
 M_PER_DEG_LAT = 111_320.0
 IST_OFFSET_H = 5.5
+# A station hour stored at T is CPCB's hour from T+0:30 to T+1:30 UTC: OpenAQ's period starts on the half hour and
+# ingest floors it. Open-Meteo's weather at T is the value at the instant T. So the weather for a station hour is
+# the instant in its middle, an hour after its label (issue #66).
+READING_TO_WEATHER = pd.Timedelta(hours=1)
 
 # PM10 emission per m2 of active site, g/s, before the activity multiplier.
 BASE_EMISSION_G_S_M2 = 8.6e-5
@@ -149,3 +154,8 @@ def footprint(src_lat: float, src_lon: float, q_g_s: float, met: Met, setback_m:
 
 def hour_ist(ts) -> float:
     return (ts.hour + ts.minute / 60 + IST_OFFSET_H) % 24
+
+
+def by_station_hour(wx: pd.DataFrame) -> pd.DataFrame:
+    """Weather stored by instant, relabelled by the station hour each instant sits in the middle of."""
+    return wx.assign(ts=wx["ts"] - READING_TO_WEATHER)

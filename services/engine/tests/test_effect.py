@@ -8,6 +8,18 @@ START = pd.Timestamp("2026-10-20 02:30", tz="UTC")  # 08:00 IST
 WINDOW = (START, START + pd.Timedelta(hours=6))
 
 
+def test_a_station_hour_is_compared_in_the_wind_at_its_middle():
+    # Issue #66: a station hour stored at T runs from T+0:30 to T+1:30 UTC; Open-Meteo's wind at T is the instant T.
+    hour = pd.Timestamp("2026-10-20 03:00", tz="UTC")
+    ts = pd.date_range(hour - pd.Timedelta(days=10), hour + pd.Timedelta(hours=3), freq="h", tz="UTC")
+    pm, wd = pd.Series(100.0, index=ts), pd.Series(270.0, index=ts)
+    pm[hour] = 60.0
+    wd[hour] = 90.0  # half an hour before the hour starts; by its middle the wind is back from the west
+    r = effect.assess(pm, wd, (hour, hour + pd.Timedelta(hours=1)))
+    assert (r["verdict"], r["days"], r["note"]) == ("drop", 10, "10 earlier days with wind from 270°")
+    assert effect.window_wind(wd, hour, hour + pd.Timedelta(hours=1)).to_dict() == {hour + pd.Timedelta(hours=1): 270.0}
+
+
 def series(days=22, during=None, wind=225.0, window_wind=None):
     ts = pd.date_range(START - pd.Timedelta(days=days), START + pd.Timedelta(hours=12), freq="h", tz="UTC")
     rng = np.random.default_rng(4)
