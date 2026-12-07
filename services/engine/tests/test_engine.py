@@ -332,28 +332,8 @@ def test_overpass_construction_sites():
     assert all(s["source"] == "osm" and s["demo"] is False for s in sites)
 
 
-def test_ohsome_construction_sites_match_the_overpass_ids():
-    from dusttrace.sources import ohsome
-    sites = ohsome.parse_sites(load("ohsome_construction.json"))
-    by = {s["id"]: s for s in sites}
-    # a 555 m² outline and a point are dropped; ids match Overpass so a source switch can't duplicate sites
-    assert set(by) == {"osm-way-554967617", "osm-way-1531594092", "osm-way-1122603587", "osm-way-1458027984"}
-    assert by["osm-way-554967617"]["name"] == "Metro Casting Yard" and by["osm-way-554967617"]["activity"] == "excavation"
-    assert by["osm-way-1122603587"]["name"] == "Construction site (OSM way 1122603587)"
-    assert 20_000 < by["osm-way-1122603587"]["area_m2"] < 45_000
-    assert all(19.09 < s["lat"] < 19.14 and 72.83 < s["lon"] < 72.91 and s["source"] == "osm" for s in sites)
 
 
-def test_osm_sites_fall_back_to_ohsome_when_overpass_is_down(monkeypatch):
-    from dusttrace import pipeline
-    from dusttrace.sources import ohsome
-
-    def down(*a, **k):
-        raise httpx.ConnectError("all mirrors down")
-    monkeypatch.setattr(overpass, "fetch_sites", down)
-    monkeypatch.setattr(ohsome, "fetch_sites", lambda bbox, **k: ohsome.parse_sites(load("ohsome_construction.json")))
-    sites, source = pipeline.fetch_osm_sites([72.835, 19.09, 72.91, 19.14])
-    assert source == "ohsome" and len(sites) == 4
 
 
 def test_ohsome_area_by_cell_batches_and_parses():
@@ -371,32 +351,76 @@ def test_ohsome_area_by_cell_batches_and_parses():
     assert seen == [2, 2, 1] and areas == {"c0": 0.0, "c1": 100.0, "c2": 0.0, "c3": 100.0, "c4": 0.0}
 
 
-def test_an_empty_overpass_answer_falls_back_to_ohsome(monkeypatch):
+# Issue #86: ohsome v1 shut down on 30 Nov 2026; overpass-api.de refuses httpx's default client.
+KUMI_DOWN = ('<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html><html><head><title>OSM3S Response</title></head><body>'
+             '<p>The data included in this document is from www.openstreetmap.org.</p><p><strong style="color:#FF0000">'
+             'Error</strong>: runtime error: open64: 2 No such file or directory /opt/osm/db//osm3s_osm_base Unix_Socket::7 </p>'
+             '</body></html>')
+BBOX = [72.835, 19.09, 72.91, 19.14]
+
+
+def test_overpass_names_the_project_in_its_user_agent():
+    agents = []
+
+    def reply(req):
+        agents.append(req.headers.get("user-agent", ""))
+        return httpx.Response(200, json={"elements": [_osm("node", 1, "Test School", "school")]})
+    overpass.fetch(BBOX, client=overpass.client(transport=httpx.MockTransport(reply)), sleep=lambda s: None)
+    overpass.fetch_sites(BBOX, client=overpass.client(transport=httpx.MockTransport(reply)), sleep=lambda s: None)
+    assert len(agents) == 2
+    assert all(a.startswith("DustTrace/") and "github.com/Ansh-Sonkusare/dusttrace" in a for a in agents)
+
+
+def test_a_mirror_that_answers_200_with_an_error_page_is_skipped_and_its_error_logged(caplog):
+    def reply(req):
+        if req.url.host == "overpass-api.de":
+            return httpx.Response(406)
+        if req.url.host == "overpass.kumi.systems":
+            return httpx.Response(200, text=KUMI_DOWN, headers={"content-type": "text/html; charset=utf-8"})
+        return httpx.Response(200, json={"elements": [_osm("node", 1, "Test School", "school")]})
+    with caplog.at_level("WARNING", logger="dusttrace"):
+        recs = overpass.fetch(BBOX, client=overpass.client(transport=httpx.MockTransport(reply)), sleep=lambda s: None)
+    assert [r["name"] for r in recs] == ["Test School"]
+    assert "overpass-api.de: HTTP 406" in caplog.text
+    assert "overpass.kumi.systems: runtime error: open64: 2 No such file or directory" in caplog.text
+
+
+def test_when_every_mirror_fails_the_error_names_each_and_nothing_is_written(monkeypatch):
+    def reply(req):
+        if req.url.host == "overpass-api.de":
+            return httpx.Response(406)
+        if req.url.host == "overpass.kumi.systems":
+            return httpx.Response(200, text=KUMI_DOWN)
+        return httpx.Response(504)
+    monkeypatch.setattr(overpass, "client", lambda **k: httpx.Client(transport=httpx.MockTransport(reply)))
+    monkeypatch.setattr(http.time, "sleep", lambda s: None)
+    for fetch, kept in ((pipeline.fetch_osm_receptors, "schools and hospitals"), (pipeline.fetch_osm_sites, "construction sites")):
+        with pytest.raises(RuntimeError) as e:
+            fetch(BBOX)
+        msg = str(e.value)
+        assert "overpass-api.de: HTTP 406" in msg and "overpass.kumi.systems: runtime error" in msg
+        assert "maps.mail.ru: HTTP 504" in msg and f"the stored {kept} stay" in msg
+
+
+def test_an_empty_overpass_answer_is_refused(monkeypatch):
     # Seen on Oct 12: the mail.ru mirror answered 200 with no usable sites for a ward with ~22.
-    from dusttrace.sources import ohsome
     monkeypatch.setattr(overpass, "fetch_sites", lambda bbox, **k: [])
-    monkeypatch.setattr(ohsome, "fetch_sites", lambda bbox, **k: ohsome.parse_sites(load("ohsome_construction.json")))
-    sites, source = pipeline.fetch_osm_sites([72.835, 19.09, 72.91, 19.14])
-    assert source == "ohsome" and len(sites) == 4
+    monkeypatch.setattr(overpass, "fetch", lambda bbox, **k: [])
+    with pytest.raises(RuntimeError, match="no construction sites; the stored construction sites stay"):
+        pipeline.fetch_osm_sites(BBOX)
+    with pytest.raises(RuntimeError, match="no schools and hospitals; the stored schools and hospitals stay"):
+        pipeline.fetch_osm_receptors(BBOX)
 
 
-def test_ohsome_receptors_follow_the_overpass_rules():
+def test_housing_says_why_it_cannot_refresh_and_writes_nothing(monkeypatch):
     from dusttrace.sources import ohsome
-    recs = {r["id"]: r for r in ohsome.parse_receptors(load("ohsome_receptors.json"))}
-    # schools and kindergartens kept (unnamed ones too); colleges aren't receptors; only named inpatient hospitals
-    assert set(recs) == {"osm-way-345152623", "osm-way-144524310", "osm-node-245668712", "osm-node-1345329154",
-                         "osm-node-4529961390", "osm-node-6795476290", "osm-way-353174274", "osm-node-1347550460"}
-    assert recs["osm-node-1345329154"]["kind"] == "school" and recs["osm-way-353174274"]["kind"] == "hospital"
-    assert recs["osm-way-144524310"]["name"] == "Unnamed school"
-    assert 19.09 < recs["osm-way-345152623"]["lat"] < 19.1 and recs["osm-way-345152623"]["source"] == "osm"
+    moved = httpx.Response(301, headers={"location": "https://docs.ohsome.org/ohsome-api/v2/migration_guide.html"},
+                           request=httpx.Request("POST", ohsome.AREA_URL))
 
+    def gone(cells, **k):
+        moved.raise_for_status()
+    monkeypatch.setattr(ohsome, "area_by_cell", gone)
+    settings = Settings(database_url="postgresql://unused", openaq_api_key=None, ward_id="K-East")
+    with pytest.raises(RuntimeError, match=r"shut down on 30 Nov 2026.*the stored housing receptors stay"):
+        pipeline.load_housing_osm(None, settings)  # fails before it touches the database
 
-def test_receptors_fall_back_to_ohsome_when_overpass_is_down(monkeypatch):
-    from dusttrace.sources import ohsome
-
-    def down(*a, **k):
-        raise httpx.ConnectError("all mirrors down")
-    monkeypatch.setattr(overpass, "fetch", down)
-    monkeypatch.setattr(ohsome, "fetch_receptors", lambda bbox, **k: ohsome.parse_receptors(load("ohsome_receptors.json")))
-    recs, source = pipeline.fetch_osm_receptors([72.835, 19.09, 72.91, 19.14])
-    assert source == "ohsome" and len(recs) == 8

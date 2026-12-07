@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 import time
@@ -9,6 +10,11 @@ import time
 import httpx
 
 from . import http
+
+log = logging.getLogger("dusttrace")
+
+# The main server refuses clients that don't say who they are (406 for httpx's default, Dec 2026).
+USER_AGENT = "DustTrace/1.0 (Mumbai ward air-quality pilot; +https://github.com/Ansh-Sonkusare/dusttrace)"
 
 # The main server resets connections under load; the mirrors serve the same data.
 OVERPASS_URLS = [
@@ -80,16 +86,46 @@ def parse(payload: dict) -> list[dict]:
     return out
 
 
-def fetch(bbox: list[float], client: httpx.Client | None = None, sleep=time.sleep) -> list[dict]:
-    c = client or httpx.Client(timeout=90)
-    last: Exception | None = None
+class Unavailable(RuntimeError):
+    """Every mirror failed; the message names each one and why."""
+
+
+def client(**kw) -> httpx.Client:
+    return httpx.Client(timeout=kw.pop("timeout", 120), headers={"User-Agent": USER_AGENT}, **kw)
+
+
+def server_error(text: str) -> str:
+    """The reason in an Overpass error page (a 200 with HTML, such as a mirror whose database is missing)."""
+    plain = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", text)).strip()
+    m = re.search(r"Error\s*:\s*(.+)", plain)
+    return (m.group(1) if m else plain or "an empty answer")[:160].strip()
+
+
+def _reason(e: Exception) -> str:
+    if isinstance(e, httpx.HTTPStatusError):
+        return f"HTTP {e.response.status_code}"
+    return f"{type(e).__name__} {e}"[:160]
+
+
+def ask(q: str, parse_fn, c: httpx.Client | None = None, sleep=time.sleep):
+    """Each mirror in turn until one answers with JSON; logs why each one before it failed."""
+    c = c or client()
+    reasons = []
     for url in OVERPASS_URLS:
+        host = httpx.URL(url).host
         try:
-            r = http.post(c, url, data={"data": query(bbox)}, tries=2, sleep=sleep)
-            return parse(r.json())
-        except (httpx.HTTPError, ValueError) as e:
-            last = e
-    raise last  # type: ignore[misc]
+            r = http.post(c, url, data={"data": q}, tries=2, sleep=sleep)
+            return parse_fn(r.json())
+        except httpx.HTTPError as e:
+            reasons.append(f"{host}: {_reason(e)}")
+        except ValueError:
+            reasons.append(f"{host}: {server_error(r.text)}")
+        log.warning("Overpass %s", reasons[-1])
+    raise Unavailable("every Overpass mirror failed (" + "; ".join(reasons) + ")")
+
+
+def fetch(bbox: list[float], client: httpx.Client | None = None, sleep=time.sleep) -> list[dict]:
+    return ask(query(bbox), parse, client, sleep)
 
 
 # ---------- construction sites (issue #30) ----------
@@ -145,12 +181,4 @@ def parse_sites(payload: dict) -> list[dict]:
 
 
 def fetch_sites(bbox: list[float], client: httpx.Client | None = None, sleep=time.sleep) -> list[dict]:
-    c = client or httpx.Client(timeout=120)
-    last: Exception | None = None
-    for url in OVERPASS_URLS:
-        try:
-            r = http.post(c, url, data={"data": sites_query(bbox)}, tries=2, sleep=sleep)
-            return parse_sites(r.json())
-        except (httpx.HTTPError, ValueError) as e:
-            last = e
-    raise last  # type: ignore[misc]
+    return ask(sites_query(bbox), parse_sites, client, sleep)

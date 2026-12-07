@@ -137,15 +137,19 @@ def receptor_bbox(ward_bbox: list[float], margin_deg: float = 0.01) -> list[floa
 
 
 def fetch_osm_receptors(bbox: list[float]) -> tuple[list[dict], str]:
-    """Schools and hospitals from Overpass, or from the ohsome snapshot when it fails or comes back empty."""
+    """Schools and hospitals from Overpass (any mirror). If every mirror fails or answers with none, nothing
+    is written and the stored ones stay. ohsome, the old fallback, shut down its v1 API on 30 Nov 2026 (#86)."""
+    return _from_overpass(overpass.fetch, bbox, "schools and hospitals"), "overpass"
+
+
+def _from_overpass(fetch, bbox: list[float], what: str) -> list[dict]:
     try:
-        recs = overpass.fetch(bbox)
-        if recs:
-            return recs, "overpass"
-        log.warning("Overpass returned no schools or hospitals; checking the ohsome snapshot")
-    except (httpx.HTTPError, ValueError) as e:
-        log.warning("Overpass unavailable (%s); using the ohsome snapshot", e)
-    return ohsome.fetch_receptors(bbox), "ohsome"
+        got = fetch(bbox)
+    except overpass.Unavailable as e:
+        raise RuntimeError(f"{e}; the stored {what} stay") from e
+    if not got:  # seen on Oct 12: a mirror answered 200 with nothing for a ward with ~22 sites
+        raise RuntimeError(f"Overpass returned no {what}; the stored {what} stay")
+    return got
 
 
 def load_receptors_osm(conn, settings: Settings) -> int:
@@ -163,7 +167,13 @@ def load_housing_osm(conn, settings: Settings) -> dict:
     seed = load_seed(settings.ward_id)
     ward_id, ward_bbox = seed["ward"]["id"], seed["ward"]["bbox"]
     cells = housing.grid(receptor_bbox(ward_bbox))
-    areas = ohsome.area_by_cell(cells)
+    try:
+        areas = ohsome.area_by_cell(cells)
+    except httpx.HTTPError as e:
+        raise RuntimeError(
+            f"ohsome refused the residential-land query ({overpass._reason(e)}). Its v1 API shut down on 30 Nov 2026 "
+            "and v2 needs an API key, so housing has no source until it is ported (issue #86); the stored housing "
+            "receptors stay.") from e
     ward_cells = housing.in_ward(cells, seed["ward"])  # the census counts people inside the ward boundary
     ward_area = sum(areas.get(c["id"], 0.0) for c in ward_cells)
     census = housing.CENSUS_2011[ward_id]
@@ -179,15 +189,8 @@ def load_housing_osm(conn, settings: Settings) -> dict:
 
 
 def fetch_osm_sites(bbox: list[float]) -> tuple[list[dict], str]:
-    """Construction sites from Overpass, or from the ohsome snapshot when every mirror is down."""
-    try:
-        sites = overpass.fetch_sites(bbox)
-        if sites:
-            return sites, "overpass"
-        log.warning("Overpass returned no construction sites; checking the ohsome snapshot")
-    except (httpx.HTTPError, ValueError) as e:
-        log.warning("Overpass unavailable (%s); using the ohsome snapshot", e)
-    return ohsome.fetch_sites(bbox), "ohsome"
+    """Construction sites from Overpass (any mirror); if none answer, the stored ones stay (#86)."""
+    return _from_overpass(overpass.fetch_sites, bbox, "construction sites"), "overpass"
 
 
 def load_sites_osm(conn, settings: Settings) -> int:
@@ -877,7 +880,7 @@ def discover_sites(conn, settings: Settings, months_back: int = 12) -> dict:
     inside = [c for c in res["candidates"] if geo.in_ward(c["lat"], c["lon"], ward)]
     score = discover.evaluate(inside, osm, confirmed, rejected)
     reference = (f"{len(osm)} construction areas mapped in OpenStreetMap inside the ward (the osm-sites pull: Overpass, "
-                 f"or the ohsome snapshot when it is down), {len(confirmed)} sites officers confirmed from satellite "
+                 f"), {len(confirmed)} sites officers confirmed from satellite "
                  f"candidates or residents' reports, and {len(rejected)} candidates officers rejected. A candidate within "
                  f"300 m of a mapped area or a confirmed site counts as found.")
     n = db.write_candidates(conn, settings.ward_id, res["before"], res["after"], res["candidates"])
