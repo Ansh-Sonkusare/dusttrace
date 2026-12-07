@@ -1,4 +1,5 @@
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -330,6 +331,31 @@ def test_overpass_construction_sites():
     assert by["osm-way-102"]["activity"] == "structure" and by["osm-way-102"]["name"].startswith("Construction site")
     assert 2000 < by["osm-way-101"]["area_m2"] < 40000
     assert all(s["source"] == "osm" and s["demo"] is False for s in sites)
+    # `out tags bb` returns bounds only, so a site sits at the middle of them (where Overpass puts its centre)
+    assert (by["osm-way-101"]["lat"], by["osm-way-101"]["lon"]) == pytest.approx((19.1172, 72.8561))
+
+
+def _geometries(q):
+    out = re.search(r"^out\b[^;]*;", q, re.M).group(0)
+    return [t for t in re.findall(r"\w+", out) if t in ("geom", "bb", "center")]
+
+
+def test_each_overpass_query_asks_for_the_one_geometry_its_parser_reads():
+    # Overpass keeps one geometry per `out` (the last of geom, bb, center): `out center tags bb` sent bounds only,
+    # and every site was dropped for want of a centre. The ohsome fallback hid it until ohsome shut down (#86).
+    assert _geometries(overpass.sites_query(BBOX)) == ["bb"]  # sites need their extent for the area filter
+    assert _geometries(overpass.query(BBOX)) == ["center"]  # schools and hospitals need a point
+
+
+def test_a_mirror_whose_elements_are_all_unusable_says_how_many_it_sent(caplog):
+    shapes = {"overpass-api.de": [{"type": "way", "id": 1, "center": {"lat": 19.11, "lon": 72.86}, "tags": {}}] * 2}
+
+    def reply(req):
+        return httpx.Response(200, json={"elements": shapes.get(req.url.host, [])})
+    with pytest.raises(overpass.Unavailable) as e:
+        overpass.fetch_sites(BBOX, client=overpass.client(transport=httpx.MockTransport(reply)), sleep=lambda s: None)
+    assert "overpass-api.de: 2 elements, none usable" in str(e.value)
+    assert "overpass.kumi.systems: answered with nothing" in str(e.value)
 
 
 
