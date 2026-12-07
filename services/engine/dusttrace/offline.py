@@ -210,6 +210,20 @@ def _unpack(dump: Path, into: Path) -> Path:
     return into
 
 
+def for_server(lines, known: set[str]):
+    """The restore script's lines, less any SET for a setting this server doesn't have: a pg_restore newer than
+    the server writes them (17+ sets transaction_timeout, which Postgres 16 refuses). Data rows pass untouched."""
+    in_copy = False
+    for line in lines:
+        if in_copy:
+            in_copy = line != "\\."
+        elif line.startswith("COPY ") and line.endswith(" FROM stdin;"):
+            in_copy = True
+        elif (m := re.match(r"^SET (\w+) = .*;$", line)) and m.group(1) not in known:
+            continue
+        yield line
+
+
 def _postgis_schema(schema_sql: str) -> str:
     m = re.search(r"\b([a-z_][a-z0-9_]*)\.(?:geometry|geography)\b", schema_sql)
     return m.group(1) if m else "public"
@@ -255,8 +269,13 @@ def _restore(dump: Path, url: str, name: str, tmp: Path) -> dict:
         if schema != "public":  # as on Supabase, unqualified PostGIS calls find the extension
             c.execute(sql.SQL('alter database {} set search_path = "$user", public, {}').format(ident, sql.Identifier(schema)))
     (tmp / "restore.list").write_text("\n".join(listing) + "\n")
-    _pg(["pg_restore", "--no-owner", "--no-privileges", "--exit-on-error", "--single-transaction",
-         f"--use-list={tmp / 'restore.list'}", f"--dbname={name}", src], url)
+    script, ready = tmp / "restore.sql", tmp / "restore-for-server.sql"
+    _pg(["pg_restore", "--no-owner", "--no-privileges", f"--use-list={tmp / 'restore.list'}", f"--file={script}", src], url)
+    with psycopg.connect(url) as c:
+        known = {r[0] for r in c.execute("select name from pg_settings")}
+    with open(script, encoding="utf-8", newline="\n") as f, open(ready, "w", encoding="utf-8", newline="\n") as out:
+        out.writelines(f"{line}\n" for line in for_server((l.rstrip("\n") for l in f), known))
+    _pg(["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "--single-transaction", f"--dbname={name}", f"--file={ready}"], url)
     with db.connect(url) as c:
         applied = db.migrate(c)
         c.execute("analyze")

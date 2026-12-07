@@ -43,6 +43,18 @@ def test_restore_reads_its_server_from_the_url_alone(tmp_path, monkeypatch):
         offline.restore(tmp_path / "snapshot.dump", "postgresql://postgres@localhost/dt_offline_demo_x?service=prod")
 
 
+def test_a_newer_pg_restore_s_settings_the_server_lacks_are_left_out():
+    # pg_restore 17+ writes SET transaction_timeout, which a Postgres 16 server refuses (CI, or a laptop whose
+    # client tools are newer than its PostGIS image). Data rows are never touched, even one that reads like a SET.
+    script = ["SET statement_timeout = 0;", "SET transaction_timeout = 0;", "SET client_encoding = 'UTF8';",
+              "COPY public.notes (body) FROM stdin;", "SET transaction_timeout = 0;", "\\.", "SELECT 1;"]
+    known = {"statement_timeout", "client_encoding"}
+    assert list(offline.for_server(script, known)) == [
+        "SET statement_timeout = 0;", "SET client_encoding = 'UTF8';",
+        "COPY public.notes (body) FROM stdin;", "SET transaction_timeout = 0;", "\\.", "SELECT 1;"]
+    assert list(offline.for_server(script, known | {"transaction_timeout"})) == script
+
+
 def test_pg_tools_get_the_password_from_the_environment_not_the_command_line():
     env = offline.pg_env("postgresql://postgres.ref:s3cret@pooler.example.com:6543/postgres?sslmode=require")
     assert env == {"PGHOST": "pooler.example.com", "PGPORT": "6543", "PGUSER": "postgres.ref",
