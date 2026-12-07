@@ -204,6 +204,13 @@ h1 { font: 600 30px/1.1 var(--f-ui); letter-spacing: -0.025em; margin: 0; }
 .thumb { display: block; width: 168px; height: 126px; object-fit: cover; border-radius: var(--r-small); border: 1px solid var(--line); background: var(--sunk); }
 .thumb.none { display: grid; place-items: center; }
 @media (max-width: 760px) { .report-body { grid-template-columns: minmax(0, 1fr); } .thumb { width: 100%; height: auto; aspect-ratio: 4 / 3; } }
+/* The photo model's label: a neutral pill (never a status colour), its record so far, and the officer's mark */
+.label-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.mark { border: 0; padding: 0; margin: 8px 0 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 16px; font-size: 13px; }
+.mark legend { padding: 0; margin-bottom: 2px; }
+.mark label { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; cursor: pointer; }
+.mark input { accent-color: var(--dust); }
+.decide.inline { align-items: center; flex-wrap: wrap; margin: 0; }
 
 /* Public site page (QR): one column, phone first */
 .public { max-width: 640px; margin: 0 auto; padding: 16px 16px 40px; display: flex; flex-direction: column; gap: 14px; }

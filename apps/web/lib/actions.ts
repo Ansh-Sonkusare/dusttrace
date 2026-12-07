@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { canAnswerPhoto, parsePhotoReply } from "./cases";
 import { q } from "./db";
 import { cleanJpeg, type Jpeg } from "./photo";
+import { parseMark } from "./photoLabel";
 import { planSecret, verifySite } from "./plan";
 import { getReportedPlaces } from "./queries";
 import { parseReview, REPORT_ERROR } from "./report";
@@ -99,13 +100,35 @@ export async function decideCandidate(form: FormData): Promise<void> {
 }
 
 // An officer verifies or rejects a resident's report. On the next run a verified report counts toward its
-// site's Dust Score, and a rejected one stops counting toward the inspection priority.
+// site's Dust Score, and a rejected one stops counting toward the inspection priority. The officer may also
+// mark the photo model's label right or wrong.
 export async function reviewReport(form: FormData): Promise<void> {
   const parsed = parseReview(form);
-  if (!parsed.ok) return;
+  const mark = parseMark(form);
+  if (!parsed.ok || !mark.ok) return;
   await q("update citizen_reports set status=$2, reviewed_at=now() where id=$1 and status='new'", [parsed.value.id, parsed.value.verdict]);
+  if (mark.value) await saveMark(mark.value);
   revalidatePath("/resident-reports");
   revalidatePath("/inspect");
+}
+
+// A mark on a label from a report already checked (the model may have labelled it after the check).
+export async function markLabel(form: FormData): Promise<void> {
+  const mark = parseMark(form);
+  if (!mark.ok || !mark.value) return;
+  await saveMark(mark.value);
+  revalidatePath("/resident-reports");
+}
+
+// One mark per photo, the first stands. It keeps the label, model and confidence the officer judged, and only
+// if that is still the label the officer was shown.
+async function saveMark(m: { id: number; label: string; correct: boolean }): Promise<void> {
+  await q(
+    `insert into photo_label_marks (report_id, label, label_model, label_confidence, correct)
+     select report_id, label, label_model, label_confidence, $3 from report_photos where report_id=$1 and label=$2
+     on conflict (report_id) do nothing`,
+    [m.id, m.label, m.correct],
+  );
 }
 
 // An officer confirms a place residents reported (F2) into a real site, as with a satellite candidate, or

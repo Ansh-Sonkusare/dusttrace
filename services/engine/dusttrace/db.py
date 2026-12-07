@@ -419,8 +419,9 @@ def write_audits(conn, run_id: int, results) -> None:
 def site_signals(conn, ward_id: str, now=None) -> dict:
     """Per site: citizen reports in 7 days (not rejected) and verified ones in 30 days; confirmed
     violations in 30 and 90 days, whether an officer confirmed one in the last 7 days, and whether an
-    officer approved a D10 referral in the last 7 days. As of `now` (default: the database clock);
-    nothing after it counts."""
+    officer approved a D10 referral in the last 7 days; the photo model's (label, confidence) on the photos of
+    reports from the last 7 days that an officer verified, unless an officer marked the label wrong (issue #74).
+    As of `now` (default: the database clock); nothing after it counts."""
     rows = conn.execute("""with t as (select coalesce(%s::timestamptz, now()) as now)
         select s.id,
             (select count(*) from inspections i where i.site_id=s.id and i.outcome='violation' and i.at > t.now - interval '30 days' and i.at <= t.now),
@@ -432,11 +433,17 @@ def site_signals(conn, ward_id: str, now=None) -> dict:
                       and k.found_at > t.now - interval '120 days' and k.found_at <= t.now),
             exists (select 1 from case_actions a join cases c on c.id = a.case_id where c.site_id=s.id
                       and a.action='REFER_NON_CONSTRUCTION' and a.status='approved'
-                      and a.decided_at > t.now - interval '7 days' and a.decided_at <= t.now)
+                      and a.decided_at > t.now - interval '7 days' and a.decided_at <= t.now),
+            (select coalesce(json_agg(json_build_array(p.label, p.label_confidence) order by c.id), '[]')
+               from citizen_reports c join report_photos p on p.report_id = c.id
+              where c.site_id=s.id and c.status = 'verified' and coalesce(c.reviewed_at, c.at) <= t.now
+                and c.at > t.now - interval '7 days' and c.at <= t.now and p.label is not null and p.labelled_at <= t.now
+                and not exists (select 1 from photo_label_marks m where m.report_id = c.id and not m.correct
+                                  and m.marked_at <= t.now))
           from sites s, t where s.ward_id=%s""", (now.to_pydatetime() if now is not None else None, ward_id)).fetchall()
     return {r[0]: {"reports": int(r[4]), "verified_reports": int(r[5]), "violations": int(r[1]),
                    "violations_90d": int(r[3]), "confirmed_violation": r[2] > 0, "satellite": bool(r[6]),
-                   "referred": bool(r[7])} for r in rows}
+                   "referred": bool(r[7]), "photo_labels": [(lab, float(conf)) for lab, conf in r[8]]} for r in rows}
 
 
 def ignored_windows(conn, ward_id: str, now, days: int = 7) -> dict:
