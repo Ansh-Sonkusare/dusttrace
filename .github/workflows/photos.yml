@@ -1,0 +1,49 @@
+name: Photo labels
+
+# Labels each new resident photo with the photo model (PRD F2, issue #74): uncovered debris, no barricade,
+# dry excavation, uncovered truck, or unclear. A job of its own, so the hourly forecast never waits for it,
+# and it leaves migrations to that job and to migrate.yml. The model files (about 290 MB, a pinned revision,
+# SHA-256 checked) are cached between runs; a run with no new photo never loads them.
+
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: photos
+  cancel-in-progress: false
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+    defaults:
+      run:
+        working-directory: services/engine
+    steps:
+      - name: Check secrets
+        id: gate
+        working-directory: .
+        run: |
+          if [ -z "$DATABASE_URL" ]; then echo "DATABASE_URL secret not set, skipping."; echo "ok=false" >> "$GITHUB_OUTPUT"; else echo "ok=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.ok == 'true'
+      - uses: actions/setup-python@v5
+        if: steps.gate.outputs.ok == 'true'
+        with:
+          python-version: "3.12"
+          cache: pip
+      - if: steps.gate.outputs.ok == 'true'
+        run: pip install -e ".[vision]"
+      - uses: actions/cache@v4
+        if: steps.gate.outputs.ok == 'true'
+        with:
+          path: .cache/clip
+          key: clip-${{ hashFiles('services/engine/dusttrace/photos.py') }}
+          restore-keys: clip-
+      - name: Label new photos
+        if: steps.gate.outputs.ok == 'true'
+        run: python -m dusttrace label-photos
