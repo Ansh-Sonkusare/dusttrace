@@ -3,6 +3,7 @@
 import { useEffect, useRef } from "react";
 import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
+import { BASEMAP_STYLE } from "@/lib/basemap";
 import type { PublicScore } from "@/lib/publicApi";
 import { SCORE_BAND } from "@/lib/format";
 
@@ -23,7 +24,7 @@ export default function PublicMap({ center, boundary, sites }: {
       center,
       zoom: 12.6,
       attributionControl: { compact: true },
-      style: "https://tiles.openfreemap.org/styles/dark",
+      style: BASEMAP_STYLE,
     });
     m.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
     if (boundary) {

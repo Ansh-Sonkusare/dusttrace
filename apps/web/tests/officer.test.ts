@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dueForVisit, dueStops, offlineStop, routeOrder, parseOutcome } from "../lib/officer";
+import { canSend, dueForVisit, dueStops, offlineStop, routeOrder, parseOutcome } from "../lib/officer";
 
 describe("route order", () => {
   it("visits the nearest site first, then the nearest from there", () => {
@@ -113,5 +113,16 @@ describe("the copy of today's stops kept on the phone for no signal", () => {
     const stop = { site_id: "C", label: "C · Redevelopment, Marol", lat: 19.119, lon: 72.883, demo: true,
       detail: { rank: 1, score: 24, reasons: ["Its dust monitor scores 20/100."], open: ["Add to inspection list (D5)"] } };
     expect(offlineStop(stop)).toEqual({ site_id: "C", label: "C · Redevelopment, Marol", lat: 19.119, lon: 72.883, demo: true, detail: null });
+  });
+});
+
+describe("when the phone tries to send", () => {
+  it("follows the browser's online flag on the real site", () => {
+    expect(canSend(true, "dusttrace.example.org")).toBe(true);
+    expect(canSend(false, "dusttrace.example.org")).toBe(false);
+  });
+
+  it("always tries a console on this machine: with no network the browser says offline, yet localhost answers", () => {
+    for (const host of ["localhost", "127.0.0.1", "[::1]"]) expect(canSend(false, host)).toBe(true);
   });
 });

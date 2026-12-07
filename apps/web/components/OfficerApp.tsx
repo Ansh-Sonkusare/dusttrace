@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import StopMap from "./StopMap";
 import { hhmm } from "@/lib/format";
-import { OUTCOMES, type Outcome, type Point, type Stop } from "@/lib/officer";
+import { canSend, OUTCOMES, type Outcome, type Point, type Stop } from "@/lib/officer";
 import { answer, newId, outbox, toForm, type Sent, type Waiting } from "@/lib/outbox";
 import { phoneOutbox } from "@/lib/outboxDb";
 import { shrink } from "@/lib/shrink";
@@ -78,10 +78,10 @@ export default function OfficerApp({ ward, stops, start, boundary, logged, shell
   }, [router]);
 
   useEffect(() => {
-    setOnline(navigator.onLine);
+    setOnline(canSend(navigator.onLine, location.hostname));
     void sync();
     const up = () => { setOnline(true); void sync(); };
-    const down = () => setOnline(false);
+    const down = () => setOnline(canSend(false, location.hostname));
     const back = () => { if (document.visibilityState === "visible") void sync(); };
     addEventListener("online", up);
     addEventListener("offline", down);
@@ -105,7 +105,7 @@ export default function OfficerApp({ ward, stops, start, boundary, logged, shell
   // A connection can come back without an "online" event (weak signal): try again every 30 s while anything waits.
   useEffect(() => {
     if (!pending.length) return;
-    const t = setInterval(() => { if (navigator.onLine) void sync(); }, 30_000);
+    const t = setInterval(() => { if (canSend(navigator.onLine, location.hostname)) void sync(); }, 30_000);
     return () => clearInterval(t);
   }, [pending.length, sync]);
 
@@ -127,7 +127,7 @@ export default function OfficerApp({ ward, stops, start, boundary, logged, shell
       return;
     }
     setWaiting(await phoneOutbox.all());
-    if (navigator.onLine) void sync();
+    if (canSend(navigator.onLine, location.hostname)) void sync();
   }
 
   const n = pending.length;

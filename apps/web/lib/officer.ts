@@ -47,6 +47,12 @@ export interface Stop extends Point { site_id: string; label: string; demo: bool
 // logout): only what is public about each stop, its name and position (as on /s and the public API), in route order.
 export const offlineStop = (s: Stop): Stop => ({ site_id: s.site_id, label: s.label, lat: s.lat, lon: s.lon, demo: s.demo, detail: null });
 
+// Whether to try sending what waits on the phone. The browser's online flag says whether the device has a network,
+// and on a phone with no signal it saves a request bound to fail. A console served from this machine (the offline
+// demo: a laptop with Wi-Fi off, where the flag reads false) answers all the same.
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
+export const canSend = (online: boolean, hostname: string) => online || LOOPBACK.has(hostname);
+
 export const OUTCOMES = {
   violation: "Violation confirmed",
   compliant: "Compliant",
