@@ -77,7 +77,7 @@ export default async function Overview() {
               {alerts.length === 0 ? <p className="small muted">No alerts in this run.</p> : (
                 <ul className="list">
                   {alerts.slice(0, 6).map((a) => {
-                    const body = (<><span className="bar" style={{ background: ALERT_TONE[a.kind] }} /><div><div className="hd"><b>{a.title}</b></div><p>{a.action}</p></div></>);
+                    const body = (<><span className="bar" style={{ background: ALERT_TONE[a.kind] }} /><div><div className="hd"><b>{a.title}</b>{a.demo && <span className="pill">Demo</span>}</div><p>{a.action}</p></div></>);
                     const href = a.case_id ? "/cases" : a.site_id ? `/sites/${a.site_id}` : null;  // a node alert is about a place, not a site
                     return <li key={a.id}>{href ? <Link href={href} className="item">{body}</Link> : <div className="item">{body}</div>}</li>;
                   })}

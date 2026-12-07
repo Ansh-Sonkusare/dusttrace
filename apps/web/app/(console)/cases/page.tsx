@@ -1,10 +1,9 @@
 import Link from "next/link";
-import { siteLabel } from "@/lib/sites";
 import TopBar from "@/components/TopBar";
 import NoRun from "@/components/Empty";
 import PhotoReply from "@/components/PhotoReply";
 import { decideAction } from "@/lib/actions";
-import { fixTable, type FixCell } from "@/lib/cases";
+import { caseSite, fixTable, type FixCell } from "@/lib/cases";
 import { getLatestRun, getOpenCases, getVerifications, getWard, type CaseAction } from "@/lib/queries";
 import { ACTION_LABEL, CAUSE_LABEL, caseId, dayHour, ROUTE_LABEL, STATE_LABEL, STATUS_WORD } from "@/lib/format";
 
@@ -14,6 +13,11 @@ const VERDICT = { drop: ["go", "Dropped"], no_drop: ["caution", "No drop"], insu
 const TONE: Record<string, string> = { proposed: "dust", approved: "go", declined: "", expired: "avoid", requested: "caution" };
 const FINDING = { problem: "shows a dust problem", in_order: "shows the site in order" } as const;
 const pct = (v: number) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v)}%`;
+
+function SiteName({ c, href }: { c: Parameters<typeof caseSite>[0]; href?: string }) {
+  const { label, tag } = caseSite(c);
+  return <>{href ? <Link href={href}>{label}</Link> : label}{tag && <> <span className="pill">{tag}</span></>}</>;
+}
 
 // The site's reply to a photo request (D1): the officer answers it here; nothing is assumed either way.
 function Reply({ a }: { a: CaseAction }) {
@@ -80,7 +84,7 @@ export default async function CasesPage() {
           return (
             <section key={c.id} className="panel">
               <div className="ph">
-                <h2><Link href={`/sites/${c.site_id}`}>{siteLabel(c.site_id, c.site_name)}</Link></h2>
+                <h2><SiteName c={c} href={`/sites/${c.site_id}`} /></h2>
                 <span className="meta">{caseId(c.id, c.ward_id)} · opened {dayHour(c.opened_at)} · <span className="pill">{STATE_LABEL[c.state] ?? c.state}</span> · <a href={`/api/cases/${c.id}`} download>Case file (JSON)</a></span>
               </div>
               <div className="pb grid-case">
@@ -116,7 +120,7 @@ export default async function CasesPage() {
                 <tbody>
                   {checks.recent.map((v) => (
                     <tr key={v.id} title={v.note ?? undefined}>
-                      <td>{siteLabel(v.site_id, v.site_name)}</td>
+                      <td><SiteName c={v} /></td>
                       <td>{ACTION_LABEL[v.action] ?? v.action}</td>
                       <td>{dayHour(v.window_start)}</td>
                       <td className="tab">{v.during !== null ? `${Math.round(v.during)} µg/m³` : "–"}</td>
