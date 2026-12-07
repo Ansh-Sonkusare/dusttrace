@@ -335,11 +335,16 @@ def test_overpass_construction_sites():
     assert (by["osm-way-101"]["lat"], by["osm-way-101"]["lon"]) == pytest.approx((19.1172, 72.8561))
 
 
-def test_the_site_query_asks_overpass_for_one_geometry_the_bounds():
+def _geometries(q):
+    out = re.search(r"^out\b[^;]*;", q, re.M).group(0)
+    return [t for t in re.findall(r"\w+", out) if t in ("geom", "bb", "center")]
+
+
+def test_each_overpass_query_asks_for_the_one_geometry_its_parser_reads():
     # Overpass keeps one geometry per `out` (the last of geom, bb, center): `out center tags bb` sent bounds only,
     # and every site was dropped for want of a centre. The ohsome fallback hid it until ohsome shut down (#86).
-    out = re.search(r"^out\b[^;]*;", overpass.sites_query(BBOX), re.M).group(0)
-    assert [t for t in re.findall(r"\w+", out) if t in ("geom", "bb", "center")] == ["bb"]
+    assert _geometries(overpass.sites_query(BBOX)) == ["bb"]  # sites need their extent for the area filter
+    assert _geometries(overpass.query(BBOX)) == ["center"]  # schools and hospitals need a point
 
 
 def test_a_mirror_whose_elements_are_all_unusable_says_how_many_it_sent(caplog):
