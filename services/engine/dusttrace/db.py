@@ -380,7 +380,7 @@ def site_signals(conn, ward_id: str, now=None) -> dict:
             (select coalesce(json_agg(json_build_array(p.label, p.label_confidence) order by c.id), '[]')
                from citizen_reports c join report_photos p on p.report_id = c.id
               where c.site_id=s.id and c.status = 'verified' and coalesce(c.reviewed_at, c.at) <= t.now
-                and c.at > t.now - interval '7 days' and c.at <= t.now and p.labelled_at <= t.now
+                and c.at > t.now - interval '7 days' and c.at <= t.now and p.label is not null and p.labelled_at <= t.now
                 and not exists (select 1 from photo_label_marks m where m.report_id = c.id and not m.correct
                                   and m.marked_at <= t.now))
           from sites s, t where s.ward_id=%s""", (now.to_pydatetime() if now is not None else None, ward_id)).fetchall()

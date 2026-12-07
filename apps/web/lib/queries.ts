@@ -342,8 +342,9 @@ export async function wardAt(lat: number, lon: number): Promise<string | null> {
 export interface CitizenReport {
   id: number; kind: string; note: string | null; status: "new" | "verified" | "rejected"; at: string; reviewed_at: string | null;
   site_id: string | null; site_name: string | null; lat: number | null; lon: number | null; accuracy_m: number | null;
-  // label and confidence: the photo model's, once it has run (issue #74); correct: an officer's mark on it
-  photo: { width: number; height: number; label: string | null; confidence: number | null; correct: boolean | null } | null;
+  // label and confidence: the photo model's, once it has run (issue #74); tried: it ran, even if it could not read
+  // the photo; correct: an officer's mark on the label
+  photo: { width: number; height: number; label: string | null; confidence: number | null; tried: boolean; correct: boolean | null } | null;
 }
 
 // Residents' reports in the ward: the new ones waiting on an officer, or the latest decided ones.
@@ -351,7 +352,8 @@ export async function getReports(status: "new" | "reviewed", limit = 50): Promis
   const r = await q<CitizenReport>(
     `select c.id::int, c.kind, c.note, c.status, c.at, c.reviewed_at, c.site_id, s.name as site_name, c.lat, c.lon, c.accuracy_m,
             case when p.report_id is null then null else json_build_object('width', p.width, 'height', p.height,
-              'label', p.label, 'confidence', p.label_confidence, 'correct', m.correct) end as photo
+              'label', p.label, 'confidence', p.label_confidence, 'tried', p.labelled_at is not null,
+              'correct', m.correct) end as photo
        from citizen_reports c left join sites s on s.id = c.site_id left join report_photos p on p.report_id = c.id
        left join photo_label_marks m on m.report_id = c.id
       where c.ward_id=$1 and (case when $2 = 'new' then c.status = 'new' else c.status <> 'new' end)

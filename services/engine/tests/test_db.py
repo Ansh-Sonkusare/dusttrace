@@ -1126,6 +1126,7 @@ def test_only_a_verified_report_s_photo_label_informs_the_cause_and_never_enforc
     _photo_report(conn, "A", "new", at=sent)
     _photo_report(conn, "F", "verified", at=sent, reviewed=checked, marked=(False, checked))   # an officer said it's wrong
     _photo_report(conn, "B", "verified", at=(now - pd.Timedelta(days=8)).to_pydatetime(), reviewed=checked)  # too old
+    _photo_report(conn, "D", "verified", label=None, conf=None, at=sent, reviewed=checked)  # the model could not read it
     sig = db.site_signals(conn, "K-East", now)
     assert sig["C"]["photo_labels"] == [("uncovered_debris", pytest.approx(0.9))]
     assert all(sig[s]["photo_labels"] == [] for s in "ABDEF")

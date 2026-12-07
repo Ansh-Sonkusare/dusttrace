@@ -26,7 +26,8 @@ function Place({ r }: { r: CitizenReport }) {
 function Label({ r, precision }: { r: CitizenReport; precision: Precision[] }) {
   const p = r.photo;
   if (!p) return null;
-  if (!p.label || p.confidence === null) return <p className="small muted">The photo model has not labelled this photo yet.</p>;
+  if (!p.label || p.confidence === null)
+    return <p className="small muted">{p.tried ? "The photo model could not read this photo." : "The photo model has not labelled this photo yet."}</p>;
   const record = precision.find((x) => x.label === p.label);
   return (
     <p className="label-line">
@@ -38,7 +39,7 @@ function Label({ r, precision }: { r: CitizenReport; precision: Precision[] }) {
 
 function Mark({ r }: { r: CitizenReport }) {
   const p = r.photo;
-  if (!p?.label) return <span className="muted">Not labelled yet</span>;
+  if (!p?.label) return <span className="muted">{p?.tried ? "Could not be read" : "Not labelled yet"}</span>;
   const head = <>{labelName(p.label)}, <span className="tab">{sure(p.confidence ?? 0)}</span></>;
   if (p.correct !== null) return <>{head}<span className="muted"> · marked {p.correct ? "right" : "wrong"}</span></>;
   return (

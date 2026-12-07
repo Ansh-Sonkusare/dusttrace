@@ -108,6 +108,6 @@ def test_label_photos_labels_new_photos_and_leaves_labelled_ones_alone(conn, lab
         assert label in photos.LABELS and 0 <= conf <= 1 and model == photos.MODEL and stamped
     assert rows[ids[0]][0] == "uncovered_truck" and rows[ids[1]][0] == "unclear"
     assert rows[ids[2]] == ("no_barricade", pytest.approx(0.42), "an earlier model", False)
-    assert rows[ids[3]] == (None, None, None, False)  # not a photo the model can read; left for an officer
-    assert photos.label_photos(conn, labeller)["labelled"] == 0
+    assert rows[ids[3]] == (None, None, photos.MODEL, True)  # not a photo the model can read; left for an officer
+    assert photos.label_photos(conn, labeller) == {"labelled": 0, "unreadable": 0, "labels": {}, "model": photos.MODEL}
     assert "clip-vit-base-patch32" in photos.MODEL and photos.REVISION[:7] in photos.MODEL

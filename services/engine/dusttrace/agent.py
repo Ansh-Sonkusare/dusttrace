@@ -296,7 +296,8 @@ def decide(c: SiteContext) -> Decision | None:
     where = f" at {c.pm_station}" if c.pm_station else ""
     seen = photo_causes(c).get(cause)
     label = next((k for k, v in PHOTO_CAUSE.items() if v == cause), "")
-    photo = f" (the photo model labels a verified resident photo {label.replace('_', ' ')}, {int(seen * 100 + 1e-9)}%)" if seen else ""
+    photo = (f" (the photo model labels the photo in a verified resident report {label.replace('_', ' ')}, "
+             f"{int(seen * 100 + 1e-9)}%; the label is the model's, not an officer's)") if seen else ""
     if emitting and cause == "truck_trackout":
         why = (f"coarse dust{where} at night, when trucks run" if c.pm_signature == "coarse_night"
                else "truck track-out is the most likely cause")

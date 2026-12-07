@@ -189,8 +189,10 @@ class Labeller:
 
 def label_photos(conn, labeller: Labeller | None = None) -> dict:
     """Label every resident photo that has no label yet, in every ward; labelled ones are never touched. The
-    model loads only when there is something to label. A photo the model can't read stays unlabelled."""
-    ids = [r[0] for r in conn.execute("select report_id from report_photos where label is null order by report_id")]
+    model loads only when there is something to label. A photo the model can't read stays unlabelled, marked as
+    tried by this model so later runs don't load the model again for it."""
+    ids = [r[0] for r in conn.execute(
+        "select report_id from report_photos where label is null and labelled_at is null order by report_id")]
     out = {"labelled": 0, "unreadable": 0, "labels": {}, "model": MODEL}
     if not ids:
         return out
@@ -202,6 +204,9 @@ def label_photos(conn, labeller: Labeller | None = None) -> dict:
         except OSError as e:  # PIL: not an image it can decode
             log.warning("photo for report %s could not be read: %s", rid, e)
             out["unreadable"] += 1
+            conn.execute("update report_photos set label_model=%s, labelled_at=now() where report_id=%s and label is null",
+                         (MODEL, rid))
+            conn.commit()
             continue
         conn.execute("""update report_photos set label=%s, label_confidence=%s, label_model=%s, labelled_at=now()
                          where report_id=%s and label is null""", (label, round(confidence, 4), MODEL, rid))
