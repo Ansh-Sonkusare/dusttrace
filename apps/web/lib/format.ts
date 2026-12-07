@@ -50,6 +50,7 @@ export const FAULT_LABEL: Record<string, string> = {
 export const ROUTE_LABEL = { auto: "Automatic", site: "Site manager", L1: "Ward officer", L2: "Assistant Commissioner" } as const;
 
 export const STATE_LABEL: Record<string, string> = {
+  CASE_OPENED: "Opened",
   APPROVAL_ROUTING: "Waiting for approval",
   AWAITING_EVIDENCE: "Waiting for evidence",
   VERIFYING: "Checking the air",
@@ -89,8 +90,10 @@ export const STATUS_WORD: Record<string, string> = {
   declined: "Declined", requested: "Requested", answered: "Answered", expired: "No reply",
 };
 
-export function caseId(id: number): string {
-  return `DT-KE-${String(id).padStart(4, "0")}`;
+// DT-KE-0142 (PRD): the ward's initials and the case number; the engine's case file uses the same (case_file()).
+export function caseId(id: number, wardId: string): string {
+  const letters = wardId.split("-").map((w) => w[0] ?? "").join("").toUpperCase();
+  return `DT-${letters}-${String(id).padStart(4, "0")}`;
 }
 
 export const SCORE_BAND = {

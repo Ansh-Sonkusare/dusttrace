@@ -12,7 +12,8 @@ import { spanText } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
-const ALERT_TONE = { critical: "var(--avoid)", action: "var(--caution)", receptor: "var(--dust)", sensor: "var(--line-2)" } as const;
+// A node alert is a measured reading above the standard at a school or hospital: a critical reading.
+const ALERT_TONE = { critical: "var(--avoid)", action: "var(--caution)", node: "var(--avoid)", receptor: "var(--dust)", sensor: "var(--line-2)" } as const;
 
 export default async function Overview() {
   const [ward, run] = await Promise.all([getWard(), getLatestRun()]);
@@ -75,17 +76,11 @@ export default async function Overview() {
             <div className="pb">
               {alerts.length === 0 ? <p className="small muted">No alerts in this run.</p> : (
                 <ul className="list">
-                  {alerts.slice(0, 6).map((a) => (
-                    <li key={a.id}>
-                      <Link href={a.case_id ? "/cases" : `/sites/${a.site_id}`} className="item">
-                        <span className="bar" style={{ background: ALERT_TONE[a.kind] }} />
-                        <div>
-                          <div className="hd"><b>{a.title}</b></div>
-                          <p>{a.action}</p>
-                        </div>
-                      </Link>
-                    </li>
-                  ))}
+                  {alerts.slice(0, 6).map((a) => {
+                    const body = (<><span className="bar" style={{ background: ALERT_TONE[a.kind] }} /><div><div className="hd"><b>{a.title}</b></div><p>{a.action}</p></div></>);
+                    const href = a.case_id ? "/cases" : a.site_id ? `/sites/${a.site_id}` : null;  // a node alert is about a place, not a site
+                    return <li key={a.id}>{href ? <Link href={href} className="item">{body}</Link> : <div className="item">{body}</div>}</li>;
+                  })}
                 </ul>
               )}
               {alerts.length > 6 && <p className="small muted" style={{ margin: "8px 0 0" }}>{alerts.length - 6} more on the Cases page.</p>}

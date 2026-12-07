@@ -834,16 +834,16 @@ def test_a_node_is_provisioned_with_a_one_time_key_stored_only_as_a_hash(conn, s
     assert key2 != key and one(conn, "select key_hash from nodes where id='node-marol-school'")[0] == hashlib.sha256(key2.encode()).hexdigest()
 
 
-def _node_with_hours(conn, node_id, lat, lon, now, pm10_by_hour, receptor_id=None):
+def _node_with_hours(conn, node_id, lat, lon, now, pm10_by_hour, receptor_id=None, host_kind="school", minutes=(0, 20, 40)):
     """A node whose minute readings average to the given PM10 per hour (corrected = raw at RH 0)."""
-    db.add_node(conn, {"id": node_id, "name": node_id, "host_kind": "school", "lat": lat, "lon": lon,
+    db.add_node(conn, {"id": node_id, "name": node_id, "host_kind": host_kind, "lat": lat, "lon": lon,
                        "receptor_id": receptor_id}, "K-East")
     with conn.cursor() as cur:
         cur.executemany(
             """insert into node_readings (node_id, ts, pm25_raw, pm10_raw, rh, pm25_corrected, pm10_corrected)
                values (%s, %s, %s, %s, 0, %s, %s)""",
             [(node_id, (h + pd.Timedelta(minutes=m)).to_pydatetime(), v * 0.4, v, v * 0.4, v)
-             for h, v in pm10_by_hour.items() for m in (0, 20, 40)])
+             for h, v in pm10_by_hour.items() for m in minutes])
     conn.commit()
 
 
@@ -1228,3 +1228,164 @@ def test_forecast_rain_reaches_the_windows_through_the_run(conn, settings):
     assert rows and all(s != "avoid" and "rain (3.0 mm) keeps the dust down" in r and pe == 0 for s, r, pe in rows)
     assert one(conn, "select count(*) from exposures where run_id=%s", (rid,))[0] == 0
     assert one(conn, "select max(avoided) from exposure_avoided where run_id=%s", (rid,))[0] == 0
+
+
+# Issue #72: the Node alert, photo requests an officer answers, state history, the case file, fixes per cause.
+JPEG = bytes.fromhex("ffd8ffd9")  # the console checks the photo; the engine only reads that a reply has one
+
+
+def test_a_school_node_above_100_in_its_last_complete_hour_is_one_node_alert_and_below_is_none(conn, settings):
+    pipeline.ingest(conn, settings, mode="synthetic", days=60)
+    now = pipeline.now_hour()
+    hour, most = pd.Timedelta(hours=1), range(50)  # a node sends a reading a minute; 45 of 60 make a complete hour
+    _node_with_hours(conn, "node-hot-school", 19.1125, 72.872, now, {now - 2 * hour: 80.0, now - hour: 146.0},
+                     receptor_id="r-school-1", minutes=most)
+    _node_with_hours(conn, "node-cooled-school", 19.1157, 72.8515, now, {now - 2 * hour: 180.0, now - hour: 70.0},
+                     receptor_id="r-school-4", minutes=most)  # above 100 earlier, below it in its last complete hour
+    _node_with_hours(conn, "node-sparse-school", 19.115, 72.8895, now, {now - hour: 160.0}, receptor_id="r-school-2",
+                     minutes=range(10))  # 10 minutes of the hour: too few to call the hour
+    _node_with_hours(conn, "node-just-now", 19.1178, 72.8785, now, {now: 170.0}, receptor_id="r-school-5",
+                     minutes=(1,))  # one reading in the hour still running
+    _node_with_hours(conn, "node-homes", 19.1095, 72.869, now, {now - hour: 160.0}, receptor_id="r-house-1",
+                     host_kind="housing", minutes=most)
+    out = pipeline.run(conn, settings)
+    rows = conn.execute("select node_id, site_id, case_id, title, action from alerts where run_id=%s and kind='node'",
+                        (out["run_id"],)).fetchall()
+    assert len(rows) == 1
+    node_id, site_id, case_id, title, action = rows[0]
+    assert (node_id, site_id, case_id) == ("node-hot-school", None, None)
+    assert title.startswith("School near Chakala (demo): PM10 146 µg/m³ at its DustTrace Node")
+    assert action.startswith("Tell the school to close windows and run purifiers")
+
+
+def _photo_request(conn, settings):
+    """Site A has a monitor and gets a D8 notice on station attribution alone, so D1 asks the site for a photo."""
+    pipeline.ingest(conn, settings, mode="synthetic", days=60)
+    _works_upwind_of_a_station(conn, days_ago=[1, 3, 5])
+    pipeline.run(conn, settings)
+    return one(conn, """select a.id from case_actions a join cases c on c.id = a.case_id where c.site_id='A' and c.closed_at is null
+                          and a.phase='final' and a.action='REQUEST_SITE_PHOTO' and a.status='requested'""")[0]
+
+
+def _reply(conn, action_id, finding):
+    """What the Cases page stores: the photo the officer received and what it shows, or, with no finding, not received."""
+    got = finding is not None
+    if got:
+        conn.execute("update case_actions set status='answered' where id=%s", (action_id,))
+    conn.execute("""insert into evidence_replies (action_id, received, finding, jpeg, width, height, answered_by)
+                    values (%s, %s, %s, %s, %s, %s, 'test')""",
+                 (action_id, got, finding, JPEG if got else None, 64 if got else None, 48 if got else None))
+    conn.commit()
+
+
+def _case_note(conn, site):
+    return one(conn, "select state, signals, what_changed from cases where site_id=%s and closed_at is null", (site,))
+
+
+def test_a_photo_marked_received_counts_as_evidence_on_the_next_run(conn, settings):
+    aid = _photo_request(conn, settings)
+    assert ("ISSUE_NOTICE", "D8") not in _case_actions(conn, "A")
+    _reply(conn, aid, "problem")
+    pipeline.run(conn, settings)
+    acts = _case_actions(conn, "A")
+    assert acts[("REQUEST_SITE_PHOTO", "D1")] == "answered" and acts[("ISSUE_NOTICE", "D8")] == "proposed"
+    assert ("ADD_TO_INSPECTION", "D7") not in acts
+    state, signals, changed = _case_note(conn, "A")
+    assert "site photo" in signals and state == "APPROVAL_ROUTING" and "shows a dust problem" in changed
+
+
+def test_a_photo_marked_not_received_escalates_under_d7_and_nothing_is_assumed(conn, settings):
+    aid = _photo_request(conn, settings)
+    with pytest.raises(psycopg.errors.CheckViolation):  # a reply marked received always carries the photo itself
+        conn.execute("""insert into evidence_replies (action_id, received, finding, answered_by)
+                        values (%s, true, 'problem', 'test')""", (aid,))
+    conn.rollback()
+    _reply(conn, aid, None)  # its deadline is still ahead
+    pipeline.run(conn, settings)
+    acts = _case_actions(conn, "A")
+    assert acts[("REQUEST_SITE_PHOTO", "D1")] == "expired" and acts[("ADD_TO_INSPECTION", "D7")] == "proposed"
+    state, signals, changed = _case_note(conn, "A")
+    assert "site photo" not in signals and "marked REQUEST_SITE_PHOTO not received and none was assumed" in changed
+
+
+def test_a_photo_request_nobody_answers_still_expires_under_d7(conn, settings):
+    aid = _photo_request(conn, settings)
+    conn.execute("update case_actions set deadline = now() - interval '1 hour' where id=%s", (aid,))
+    conn.commit()
+    pipeline.run(conn, settings)
+    acts = _case_actions(conn, "A")
+    assert acts[("REQUEST_SITE_PHOTO", "D1")] == "expired" and acts[("ADD_TO_INSPECTION", "D7")] == "proposed"
+    assert "No reply to REQUEST_SITE_PHOTO by its deadline" in _case_note(conn, "A")[2]
+
+
+def test_every_case_keeps_its_states_in_time_order_and_exports_in_the_prd_shape(conn, settings):
+    from dusttrace import casefile
+    pipeline.ingest(conn, settings, mode="synthetic", days=60)
+    pipeline.run(conn, settings)
+    cid = one(conn, "select id from cases where site_id='C' and closed_at is null")[0]  # D5: an inspection to approve
+    conn.execute("""update case_actions set status='approved', decided_by='test', decided_at=now()
+                     where case_id=%s and status='proposed'""", (cid,))
+    conn.commit()
+    pipeline.run(conn, settings)  # nothing waits on the officer any more
+    states = conn.execute("select state, at from case_states where case_id=%s order by at, id", (cid,)).fetchall()
+    assert [s for s, _ in states] == ["CASE_OPENED", "APPROVAL_ROUTING", "VERIFYING"]
+    assert [t for _, t in states] == sorted(t for _, t in states)
+
+    doc = casefile.export(conn, cid)
+    assert casefile.problems(doc) == []
+    assert doc["case_id"] == f"DT-KE-{cid:04d}" and doc["site"].startswith("Site C, ")
+    trig = {t["type"]: t["detail"] for t in doc["triggers"]}
+    assert doc["trigger"]["type"] == doc["triggers"][0]["type"] and "/100" in trig["sensor_audit"]
+    assert doc["trigger"]["as_of"].endswith("+05:30")
+    assert [h["state"] for h in doc["state_history"]] == ["CASE_OPENED", "APPROVAL_ROUTING", "VERIFYING"]
+    final = {(a["action"], a["rule"]): a for a in doc["next_best_actions"]["final"]}
+    assert final[("ADD_TO_INSPECTION", "D5")]["route"] == "L1" and final[("ADD_TO_INSPECTION", "D5")]["status"] == "approved"
+    assert doc["state"] == "VERIFYING" and doc["stop_reason"].startswith("Automatic actions are out")
+    assert doc["verification"] is None
+    assert casefile.export(conn, cid + 1000) is None
+
+
+def test_a_received_photo_is_in_the_case_file_with_its_finding(conn, settings):
+    from dusttrace import casefile
+    aid = _photo_request(conn, settings)
+    _reply(conn, aid, "in_order")
+    cid = one(conn, "select case_id from case_actions where id=%s", (aid,))[0]
+    req = next(a for a in casefile.export(conn, cid)["next_best_actions"]["final"] if a["action"] == "REQUEST_SITE_PHOTO")
+    assert req["status"] == "answered" and req["deadline"].endswith("+05:30")
+    assert req["reply"]["received"] is True and req["reply"]["finding"] == "in_order"
+    assert req["reply"]["photo"] == f"/api/site-photos/{aid}"
+
+
+def test_a_fix_check_is_in_the_case_file_and_counted_under_the_case_s_top_cause(conn, settings):
+    from dusttrace import casefile
+    now = pipeline.now_hour()
+    cid, aid = _case_with_mist(conn, now - pd.Timedelta(hours=8))
+    conn.execute("""update cases set hypotheses='[["truck_trackout", 0.41], ["dry_excavation", 0.3]]' where id=%s""", (cid,))
+    _downwind_station(conn, now, during=55.0)
+    pipeline.verify_actions(conn, "K-East", now)
+    assert one(conn, "select cause, verdict from verifications where action_id=%s", (aid,)) == ("truck_trackout", "drop")
+    doc = casefile.export(conn, cid)
+    v = doc["verification"]
+    assert (v["action"], v["monitor"], v["verdict"]) == ("SCHEDULE_MIST", "East of A", "drop") and v["change_pct"] < -25
+    assert v["window"].endswith("IST") and v["comparable_days"] >= 3
+    mist = next(a for a in doc["next_best_actions"]["final"] if a["action"] == "SCHEDULE_MIST")
+    assert mist["check"]["verdict"] == "drop"
+    assert doc["state_history"][-1]["state"] == "DONE" and doc["stop_reason"].startswith("Verified")
+    assert doc["cause_hypotheses"][0] == {"cause": "truck_trackout", "p": 0.41}
+
+
+def test_cases_from_before_the_state_history_get_it_from_their_own_record(conn):
+    from dusttrace import casefile
+    run_id = db.create_run(conn, "K-East", pd.Timestamp("2026-11-23 13:00", tz="UTC").to_pydatetime(), "live", "test", {})
+    cid = one(conn, """insert into cases (site_id, state, triggers, opened_at, updated_at, stop_reason, last_run_id)
+                       values ('A', 'AWAITING_EVIDENCE', '{forecast_spike}', now() - interval '5 hours',
+                               now() - interval '2 hours', 'Waiting for the requested evidence.', %s) returning id""",
+              (run_id,))[0]
+    conn.commit()
+    db.migrate(conn, force=True)  # the migration runs over cases stored before it
+    rows = conn.execute("select state, at from case_states where case_id=%s order by at, id", (cid,)).fetchall()
+    assert [r[0] for r in rows] == ["CASE_OPENED", "AWAITING_EVIDENCE"] and rows[0][1] < rows[1][1]
+    db.migrate(conn, force=True)  # and adds the history only once
+    assert one(conn, "select count(*) from case_states where case_id=%s", (cid,))[0] == 2
+    # Decided before trigger details were kept: as of its last run's clock, not the time the row was written.
+    assert casefile.export(conn, cid)["trigger"]["as_of"] == "2026-11-23T18:30:00+05:30"

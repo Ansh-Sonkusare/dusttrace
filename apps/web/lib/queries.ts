@@ -4,6 +4,7 @@ import { nodeStatus } from "./node";
 import { groupReports, PLACE_DAYS, type Place } from "./places";
 import type { DayRow, InputChange } from "./forecastDays";
 import type { StationPmRow } from "./stationPm";
+import { FIX_ACTIONS, type FixRow } from "./cases";
 
 export type Status = "go" | "caution" | "avoid";
 
@@ -263,28 +264,50 @@ export async function getRanking(runId: number): Promise<RankRow[]> {
   );
 }
 
+// A site's reply to a photo request, as the officer recorded it (migration 0027).
+export interface PhotoReplyRow { received: boolean; finding: "problem" | "in_order" | null; answered_at: string; width: number | null; height: number | null }
 export interface CaseAction {
   id: number; phase: "initial" | "final"; action: string; type: string; route: "auto" | "site" | "L1" | "L2";
   rule: string; reason: string; status: string; at: string | null; deadline: string | null; decided_by: string | null;
+  reply: PhotoReplyRow | null;
 }
 export interface CaseRow {
-  id: number; site_id: string; site_name: string; state: string; triggers: string[]; signals: string[];
+  id: number; site_id: string; site_name: string; ward_id: string; state: string; triggers: string[]; signals: string[];
   hypotheses: [string, number][]; what_changed: string | null; stop_reason: string | null;
-  opened_at: string; updated_at: string; actions: CaseAction[];
+  opened_at: string; updated_at: string; actions: CaseAction[]; history: { state: string; at: string }[];
 }
 
-// Open cases (F12) with their actions, the ones waiting on an officer first.
+// Open cases (F12) with their actions, photo replies and state history, the ones waiting on an officer first.
 export async function getOpenCases(): Promise<CaseRow[]> {
   const rows = await q<CaseRow>(
-    `select c.id, c.site_id, s.name as site_name, c.state, c.triggers, c.signals, c.hypotheses, c.what_changed,
+    `select c.id, c.site_id, s.name as site_name, s.ward_id, c.state, c.triggers, c.signals, c.hypotheses, c.what_changed,
             c.stop_reason, c.opened_at, c.updated_at,
-            coalesce((select json_agg(a order by a.phase desc, a.id) from case_actions a where a.case_id = c.id), '[]') as actions
+            coalesce((select json_agg(to_jsonb(a) || jsonb_build_object('reply',
+                       (select jsonb_build_object('received', r.received, 'finding', r.finding, 'answered_at', r.answered_at,
+                                                  'width', r.width, 'height', r.height)
+                          from evidence_replies r where r.action_id = a.id)) order by a.phase desc, a.id)
+                        from case_actions a where a.case_id = c.id), '[]') as actions,
+            coalesce((select json_agg(json_build_object('state', h.state, 'at', h.at) order by h.at, h.id)
+                        from case_states h where h.case_id = c.id), '[]') as history
        from cases c join sites s on s.id = c.site_id
       where c.closed_at is null and s.ward_id=$1
       order by (select count(*) from case_actions a where a.case_id = c.id and a.status='proposed') desc, c.site_id`,
     [await ward()],
   );
-  return rows.map((r) => ({ ...r, opened_at: iso(r.opened_at), updated_at: iso(r.updated_at) }));
+  return rows.map((r) => ({ ...r, opened_at: iso(r.opened_at), updated_at: iso(r.updated_at),
+                            history: r.history.map((h) => ({ ...h, at: iso(h.at) })) }));
+}
+
+// The case file in the PRD's shape, built by Postgres (case_file(), migration 0027) like `dusttrace case-file`.
+export async function getCaseFile(id: number): Promise<Record<string, unknown> | null> {
+  const r = await q<{ doc: Record<string, unknown> | null }>("select case_file($1) as doc", [id]);
+  return r[0]?.doc ?? null;
+}
+
+// The photo a site sent in reply to a photo request (behind the console password, like residents' photos).
+export async function getSitePhoto(actionId: string): Promise<Buffer | null> {
+  const r = await q<{ jpeg: Buffer }>("select jpeg from evidence_replies where action_id=$1 and received", [actionId]);
+  return r[0]?.jpeg ?? null;
 }
 
 export interface Inspection { id: number; site_id: string; site_name: string; outcome: string; note: string | null; officer: string | null; at: string }
@@ -408,12 +431,12 @@ export async function getLastAcceptance(siteId: string): Promise<{ accepted_at: 
   return r[0] ? { ...r[0], accepted_at: iso(r[0].accepted_at) } : null;
 }
 
-export interface AlertRow { id: number; kind: "critical" | "action" | "receptor" | "sensor"; site_id: string | null; case_id: number | null; title: string; action: string }
+export interface AlertRow { id: number; kind: "critical" | "action" | "node" | "receptor" | "sensor"; site_id: string | null; case_id: number | null; title: string; action: string }
 
 export async function getAlerts(runId: number): Promise<AlertRow[]> {
   return q<AlertRow>(
     `select id, kind, site_id, case_id, title, action from alerts where run_id=$1
-      order by array_position(array['critical','action','receptor','sensor'], kind), site_id`,
+      order by array_position(array['node','critical','action','receptor','sensor'], kind), site_id, node_id`,
     [runId],
   );
 }
@@ -510,21 +533,21 @@ export interface Verification {
   during: number | null; baseline: number | null; change_pct: number | null; days: number;
   verdict: "drop" | "no_drop" | "insufficient"; note: string | null;
 }
-export interface FixMemory { action: string; n: number; mean_change_pct: number; drops: number }
-
-// Verify (F12, issue #33): recent checks of whether PM10 fell after an action, and the average per action.
-export async function getVerifications(limit = 12): Promise<{ recent: Verification[]; memory: FixMemory[] }> {
+// Verify (F12, issue #33): recent checks of whether PM10 fell after an action; and every dust-cutting fix the agent
+// sent in the ward, with its case's top cause (as it stood when checked, else now) and its check, for fixes per cause.
+export async function getVerifications(limit = 12): Promise<{ recent: Verification[]; fixes: FixRow[] }> {
   const recent = await q<Verification>(
     `select v.id, v.site_id, s.name as site_name, v.action, st.name as station, v.window_start, v.during, v.baseline,
             v.change_pct, v.days, v.verdict, v.note
        from verifications v join sites s on s.id = v.site_id left join stations st on st.id = v.station_id
       where s.ward_id=$1 order by v.checked_at desc, v.id desc limit $2`, [await ward(), limit]);
-  const memory = await q<FixMemory>(
-    `select v.action, count(*)::int as n, round(avg(v.change_pct)::numeric, 1)::float as mean_change_pct,
-            count(*) filter (where v.verdict = 'drop')::int as drops
-       from verifications v join sites s on s.id = v.site_id
-      where s.ward_id=$1 and v.verdict <> 'insufficient' group by v.action order by mean_change_pct`, [await ward()]);
-  return { recent: recent.map((r) => ({ ...r, window_start: iso(r.window_start) })), memory };
+  const fixes = await q<FixRow>(
+    `select a.action, coalesce(v.cause, c.hypotheses->0->>0) as cause, v.verdict, v.change_pct::float as change_pct
+       from case_actions a join cases c on c.id = a.case_id join sites s on s.id = c.site_id
+       left join verifications v on v.action_id = a.id
+      where s.ward_id=$1 and a.phase='final' and a.action = any($2) and a.status in ('done', 'sent', 'approved')`,
+    [await ward(), FIX_ACTIONS]);
+  return { recent: recent.map((r) => ({ ...r, window_start: iso(r.window_start) })), fixes };
 }
 
 export interface WeeklyData {

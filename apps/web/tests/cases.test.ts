@@ -1,0 +1,69 @@
+import { describe, expect, it } from "vitest";
+import { canAnswerPhoto, fixTable, parsePhotoReply } from "../lib/cases";
+
+const form = (o: Record<string, string>) => {
+  const f = new FormData();
+  Object.entries(o).forEach(([k, v]) => f.set(k, v));
+  return f;
+};
+
+describe("answering a photo request", () => {
+  it("takes received with what the photo shows, or not received", () => {
+    expect(parsePhotoReply(form({ id: "42", reply: "problem" }))).toEqual({ ok: true, value: { id: 42, reply: "problem" } });
+    expect(parsePhotoReply(form({ id: "42", reply: "in_order" }))).toEqual({ ok: true, value: { id: 42, reply: "in_order" } });
+    expect(parsePhotoReply(form({ id: "7", reply: "not_received" }))).toEqual({ ok: true, value: { id: 7, reply: "not_received" } });
+  });
+
+  it("refuses anything else", () => {
+    expect(parsePhotoReply(form({ id: "42", reply: "received" })).ok).toBe(false);
+    expect(parsePhotoReply(form({ id: "4.2", reply: "problem" })).ok).toBe(false);
+    expect(parsePhotoReply(form({ id: "1; drop table cases", reply: "problem" })).ok).toBe(false);
+    expect(parsePhotoReply(form({ reply: "problem" })).ok).toBe(false);
+  });
+});
+
+describe("which request a photo reply may answer", () => {
+  const waiting = { action: "REQUEST_SITE_PHOTO", phase: "final", status: "requested", replied: false };
+
+  it("answers only a final-phase photo request that is still waiting, once", () => {
+    expect(canAnswerPhoto(waiting)).toBeNull();
+    expect(canAnswerPhoto(undefined)).not.toBeNull();
+    expect(canAnswerPhoto({ ...waiting, phase: "initial" })).not.toBeNull();     // what the agent first planned
+    expect(canAnswerPhoto({ ...waiting, action: "REQUEST_SPOT_CHECK" })).not.toBeNull();
+    expect(canAnswerPhoto({ ...waiting, action: "ISSUE_NOTICE", status: "proposed" })).not.toBeNull();
+    expect(canAnswerPhoto({ ...waiting, status: "expired" })).not.toBeNull();
+    expect(canAnswerPhoto({ ...waiting, replied: true })).not.toBeNull();
+  });
+});
+
+describe("did the fixes work, per cause", () => {
+  const rows = [
+    { action: "SCHEDULE_MIST", cause: "dry_excavation", verdict: "drop", change_pct: -30 },
+    { action: "SCHEDULE_MIST", cause: "dry_excavation", verdict: "no_drop", change_pct: -5 },
+    { action: "SCHEDULE_MIST", cause: "dry_excavation", verdict: "insufficient", change_pct: null },
+    { action: "SCHEDULE_MIST", cause: "truck_trackout", verdict: null, change_pct: null },
+    { action: "ORDER_WHEEL_WASH", cause: "truck_trackout", verdict: "no_drop", change_pct: 4 },
+    { action: "ORDER_WHEEL_WASH", cause: "truck_trackout", verdict: "insufficient", change_pct: null },
+    { action: "ORDER_WHEEL_WASH", cause: "truck_trackout", verdict: null, change_pct: null },
+  ] as const;
+  const t = fixTable([...rows]);
+
+  it("averages only the checks with a verdict, and counts them", () => {
+    const mist = t.rows.find((r) => r.action === "SCHEDULE_MIST")!;
+    expect(mist.byCause.dry_excavation).toEqual({ n: 2, mean: -17.5, unmeasured: 1, sent: 3 });
+    expect(mist.all).toEqual({ n: 2, mean: -17.5, unmeasured: 1, sent: 4 });
+    expect(t.rows.find((r) => r.action === "ORDER_WHEEL_WASH")!.all).toEqual({ n: 1, mean: 4, unmeasured: 1, sent: 3 });
+  });
+
+  it("has no number where no check has a verdict", () => {
+    const mist = t.rows.find((r) => r.action === "SCHEDULE_MIST")!;
+    expect(mist.byCause.truck_trackout).toEqual({ n: 0, mean: null, unmeasured: 0, sent: 1 });
+    expect(t.rows.find((r) => r.action === "ORDER_WHEEL_WASH")!.byCause.dry_excavation).toEqual({ n: 0, mean: null, unmeasured: 0, sent: 0 });
+  });
+
+  it("lists causes by how many fixes went to them, and actions in the playbook's order", () => {
+    expect(t.causes).toEqual(["truck_trackout", "dry_excavation"]);
+    expect(t.rows.map((r) => r.action)).toEqual(["SCHEDULE_MIST", "ORDER_WHEEL_WASH"]);
+    expect(fixTable([])).toEqual({ causes: [], rows: [] });
+  });
+});
