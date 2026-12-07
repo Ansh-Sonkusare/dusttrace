@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import Logo from "@/components/Logo";
 import WindowStrip from "@/components/WindowStrip";
 import { acceptPlan } from "@/lib/actions";
-import { mistSchedule, planSecret, verifySite } from "@/lib/plan";
+import { mistSchedule, planNotices, planSecret, verifySite } from "@/lib/plan";
 import { fmtExposure, moveText, planGain } from "@/lib/exposure";
 import { spans } from "@/lib/mapHours";
 import { getLastAcceptance, getLatestRun, getSite, getWindows } from "@/lib/queries";
@@ -35,7 +35,7 @@ export default async function PlanPage({ params, searchParams }: {
     <main className="public">
       <header className="pub-head"><Logo /><b>DustTrace</b><span className="muted small">Plan for the site manager</span></header>
       <h1>{site.name}</h1>
-      {(site.demo || run.data_mode !== "live") && <div className="banner">Demo site for the DustTrace prototype; the forecast uses partly synthetic data.</div>}
+      {planNotices(site, run.data_mode).map((n) => <div key={n} className="banner">{n}</div>)}
       <section className="panel">
         <div className="ph"><h2>Next 24 hours</h2><span className="meta">From {dayHour(rows[0]?.ts ?? run.issued_at)}</span></div>
         <div className="pb"><WindowStrip rows={rows} tall /></div>
