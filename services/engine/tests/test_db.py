@@ -136,6 +136,25 @@ def test_fresh_real_station_replaces_the_samples(conn, settings):
     assert out["data_mode"] == "mixed"  # real readings, synthetic weather
 
 
+def test_the_run_lists_only_the_stations_it_forecast_and_says_why_others_were_left_out(conn, settings):
+    pipeline.ingest(conn, settings, mode="synthetic", days=60)
+    _real_station(conn, hours_ago_newest=0)
+    db.upsert_station(conn, {"id": "openaq-2", "name": "Late station", "source": "openaq", "lat": 19.12, "lon": 72.87}, "K-East")
+    late = pd.date_range(end=pipeline.now_hour() - pd.Timedelta(hours=3), periods=24 * 30, freq="h", tz="UTC")
+    db.write_readings(conn, pd.DataFrame({"station_id": "openaq-2", "ts": late, "pm10": 80.0, "pm25": 35.0}), synthetic=False)
+    out = pipeline.run(conn, settings)
+    forecast = {r[0] for r in conn.execute("select distinct station_id from forecasts where run_id=%s and station_id <> 'ward'",
+                                           (out["run_id"],)).fetchall()}
+    assert forecast == {"openaq-1"}  # no reading at the issue hour, nothing to start the forecast from
+    assert out["stations"] == out["metrics"]["stations"] == ["openaq-1"]
+    assert out["metrics"]["stations_left_out"] == [{"station_id": "openaq-2", "newest": late[-1].isoformat(),
+                                                    "reason": "no_reading_at_issue_hour"}]
+    assert out["metrics"]["inputs"]["hours"] == 24 * 7  # the week behind the forecast: openaq-1's hours only
+    lines = {r[0] for r in conn.execute("select distinct station_id from back_trajectories where run_id=%s",
+                                        (out["run_id"],)).fetchall()}
+    assert lines <= {"openaq-1"}  # the map draws air paths only to the stations it shows
+
+
 def test_osm_schools_and_hospitals_replace_the_demo_ones(conn):
     kinds = lambda: sorted({(r["kind"], r["source"]) for r in db.read_receptors(conn, "K-East").to_dict("records")})
     assert ("school", "seed") in kinds()

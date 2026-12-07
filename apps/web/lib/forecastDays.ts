@@ -42,6 +42,27 @@ export function weatherNote(weatherHours: number | undefined, forecastHours: num
 
 type DayScore = { f1_model: number | null; f1_persistence: number | null };
 type HourScore = { mae_model: number; mae_persistence: number; f1_exceed_model: number | null; f1_exceed_persistence: number | null };
+// An active station the run has no forecast for (runs.metrics.stations_left_out), and why.
+export interface LeftOut { station_id: string; newest: string | null; reason: "no_reading_at_issue_hour" | "no_weather_forecast" }
+
+const REASON = { no_reading_at_issue_hour: "no PM10 reading at the issue hour", no_weather_forecast: "no weather forecast to run on" };
+
+// Why the forecast covers fewer stations than the ward has: a forecast starts from each station's reading at the issue hour.
+export function leftOutNote(left: LeftOut[] | undefined, issuedAt: string): string | null {
+  if (!left?.length) return null;
+  return (Object.keys(REASON) as LeftOut["reason"][]).flatMap((why) => {
+    const these = left.filter((s) => s.reason === why);
+    if (!these.length) return [];
+    const one = these.length === 1;
+    const newest = Math.max(...these.map((s) => (s.newest ? new Date(s.newest).getTime() : -Infinity)));
+    const h = Math.round((new Date(issuedAt).getTime() - newest) / 3_600_000);
+    const ago = why === "no_reading_at_issue_hour" && Number.isFinite(newest)
+      ? ` (newest ${h} ${h === 1 ? "hour" : "hours"} earlier)` : "";
+    return [`${these.length} more ${one ? "station" : "stations"} had ${REASON[why]}${ago}, so ${one ? "it has" : "they have"} no forecast `
+      + `and the ward average leaves ${one ? "it" : "them"} out.`];
+  }).join(" ");
+}
+
 export interface PersistenceWin { scope: string; measure: string; model: number; persistence: number }
 
 const and = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);

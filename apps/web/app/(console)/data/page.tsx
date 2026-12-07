@@ -3,6 +3,7 @@ import NoRun from "@/components/Empty";
 import { getLatestDataCheck, getLatestRun, getWard } from "@/lib/queries";
 import { dayHour } from "@/lib/format";
 import { ageWord, camsSummary, sceneDate, splitPercents } from "@/lib/datacheck";
+import { leftOutNote } from "@/lib/forecastDays";
 
 export const dynamic = "force-dynamic";
 
@@ -26,7 +27,7 @@ export default async function DataPage() {
           <section className="panel"><div className="pb"><p className="small muted" style={{ margin: 0 }}>No data check yet. It runs after the next hourly forecast (<code>python -m dusttrace verify</code>).</p></div></section>
         ) : (
           <>
-            <Summary chk={chk} stale={chk.run_id !== run.id} />
+            <Summary chk={chk} stale={chk.run_id !== run.id} leftOut={chk.run_id === run.id ? leftOutNote(run.metrics.stations_left_out, run.issued_at) : null} />
             <Stations chk={chk} />
             <Sources chk={chk} />
           </>
@@ -38,7 +39,7 @@ export default async function DataPage() {
 
 type Chk = NonNullable<Awaited<ReturnType<typeof getLatestDataCheck>>>;
 
-function Summary({ chk, stale }: { chk: Chk; stale: boolean }) {
+function Summary({ chk, stale, leftOut }: { chk: Chk; stale: boolean; leftOut: string | null }) {
   const split = splitPercents(chk.shares);
   return (
     <section className="panel">
@@ -58,6 +59,7 @@ function Summary({ chk, stale }: { chk: Chk; stale: boolean }) {
             </p>
           </>
         )}
+        {leftOut && <p className="small muted">{leftOut}</p>}
         {chk.problems.length > 0 && (
           <ul className="small" style={{ margin: "8px 0 0", paddingLeft: 18 }}>
             {chk.problems.map((p) => <li key={p}>{p}</li>)}

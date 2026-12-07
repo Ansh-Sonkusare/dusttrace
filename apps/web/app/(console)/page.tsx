@@ -7,6 +7,7 @@ import { getAcceptedAvoided, getAlerts, getKpis, getLatestRun, getPlumes, getRec
 import { EXPOSURE_DEFINITION, fmtExposure, moveText } from "@/lib/exposure";
 import { kpiTiles } from "@/lib/kpi";
 import { dataNotice } from "@/lib/notice";
+import { leftOutNote } from "@/lib/forecastDays";
 import { buildMapHours, spans } from "@/lib/mapHours";
 import { spanText } from "@/lib/format";
 
@@ -26,6 +27,7 @@ export default async function Overview() {
   ]);
   const hours = buildMapHours(windows, plumes, wx, lines);
   const notice = dataNotice(run.data_mode, run.metrics.newest_real_reading, run.issued_at, run.metrics.filled?.stations ?? 0);
+  const leftOut = leftOutNote(run.metrics.stations_left_out, run.issued_at);
 
   const nextAvoid = sites.flatMap((s) =>
     spans(windows.filter((w) => w.site_id === s.id)).filter((sp) => sp.status === "avoid").slice(0, 1).map((sp) => ({ site: s, sp })),
@@ -49,6 +51,7 @@ export default async function Overview() {
           <section className="panel" aria-label="Plume map">
             <div className="ph"><h2>Plume map</h2><span className="meta">Gaussian plume and air paths to the stations, hourly</span></div>
             <DustMap center={[ward.center_lon, ward.center_lat]} boundary={ward.boundary} sites={sites} receptors={receptors} stations={stations} nodes={nodes} hours={hours} />
+            {leftOut && <p className="small muted" style={{ margin: 0, padding: "0 18px 16px" }}>The map shows the {stations.length} {stations.length === 1 ? "station" : "stations"} this run forecast. {leftOut}</p>}
           </section>
           <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           <section className="panel" aria-label="Exposure avoided">

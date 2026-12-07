@@ -2,7 +2,7 @@ import { q, ward } from "./db";
 import type { AuditBench } from "./audit";
 import { nodeStatus } from "./node";
 import { groupReports, PLACE_DAYS, type Place } from "./places";
-import type { DayRow, InputChange } from "./forecastDays";
+import type { DayRow, InputChange, LeftOut } from "./forecastDays";
 import type { StationPmRow } from "./stationPm";
 import { FIX_ACTIONS, type FixRow } from "./cases";
 import type { MarkCount } from "./photoLabel";
@@ -25,7 +25,8 @@ export interface Run {
     coverage_10_90?: number;
     holdout_rows?: number;
     train_rows?: number;
-    stations?: string[];
+    stations?: string[];  // the stations the run forecast
+    stations_left_out?: LeftOut[];
     audit?: AuditBench;
     newest_real_reading?: string | null;
     filled?: { stations: number; hours: number; corrections?: Record<string, { slope: number; intercept: number; mae: number; hours: number }> };

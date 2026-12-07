@@ -5,7 +5,7 @@ import NoRun from "@/components/Empty";
 import { getForecastDays, getInputTrial, getLatestBacktest, getLatestRun, getObserved, getStationPeaks, getWard, getWardForecast } from "@/lib/queries";
 import type { BtDay } from "@/lib/queries";
 import { dayHour, dayShort } from "@/lib/format";
-import { inputTrials, persistenceSentence, persistenceWins, stationDays, wardDays, weatherNote } from "@/lib/forecastDays";
+import { inputTrials, leftOutNote, persistenceSentence, persistenceWins, stationDays, wardDays, weatherNote } from "@/lib/forecastDays";
 import { dayLabel, pickReplay, quietText, replayText, withoutText } from "@/lib/replay";
 
 export const dynamic = "force-dynamic";
@@ -20,6 +20,7 @@ export default async function ForecastPage({ searchParams }: { searchParams: Pro
   const ward3 = wardDays(days, fc[fc.length - 1]?.ts);
   const stops = weatherNote(m.weather_hours, m.forecast_hours ?? 72);
   const perStation = stationDays(days);
+  const leftOut = leftOutNote(m.stations_left_out, run.issued_at);
   const trials = inputTrials(trial?.change ?? {}, m.forecast_inputs, trial?.data_mode);
   const daily = bt?.daily;
   const beaten = bt ? persistenceSentence(persistenceWins(bt.metrics, daily)) : null;
@@ -69,6 +70,7 @@ export default async function ForecastPage({ searchParams }: { searchParams: Pro
                 </tbody>
               </table></div>
               <p className="small muted" style={{ margin: "12px 0 0" }}>Day 1 to 3: the chance the station&apos;s 24 h mean goes above 100 µg/m³ in hours 1–24, 25–48 and 49–72 after the forecast was issued.</p>
+              {leftOut && <p className="small" style={{ margin: "8px 0 0" }}>{leftOut}</p>}
             </div>
           </section>
           <section className="panel">
