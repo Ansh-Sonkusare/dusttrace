@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { shrink } from "@/lib/photo";
+import { shrink } from "@/lib/shrink";
 
 type Spot = { lat: number; lon: number; accuracy: number };
 
