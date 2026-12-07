@@ -3,7 +3,8 @@
 The ward's Census 2011 population is divided by the residential land mapped in OpenStreetMap
 (`landuse=residential`) to get people per square metre of homes. Each ~250 m grid cell then gets
 its share from the residential area inside it (clipped by the ohsome API), so plumes meet homes
-where they are. Populations are estimates and labelled so.
+where they are. Populations are estimates and labelled so. ohsome's v1 API shut down on 30 Nov 2026, so
+the stored housing receptors stay until the area query is ported (issue #86).
 """
 
 from __future__ import annotations
