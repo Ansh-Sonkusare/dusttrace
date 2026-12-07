@@ -1,8 +1,11 @@
 """The offline demo kit: a snapshot restored on a laptop, and a basemap that draws with no network."""
 
+import gzip
+import hashlib
 import json
 import math
 import shutil
+import tarfile
 from pathlib import Path
 
 import httpx
@@ -22,12 +25,22 @@ needs_pg_tools = pytest.mark.skipif(shutil.which("pg_dump") is None or shutil.wh
 
 def test_restore_only_ever_writes_to_a_database_on_this_machine(tmp_path):
     for url in ("postgresql://postgres:pw@localhost:5432/demo", "postgresql://postgres@127.0.0.1/demo",
-                "postgresql://postgres@[::1]:5432/demo", "postgresql:///demo", "host=/var/run/postgresql dbname=demo"):
+                "postgresql://postgres@[::1]:5432/demo", "host=/var/run/postgresql dbname=demo"):
         assert offline.is_local(url), url
     prod = "postgresql://postgres.ref:pw@aws-0-ap-south-1.pooler.supabase.com:5432/postgres"
-    assert not offline.is_local(prod)
+    # With no host in the URL, libpq would take PGHOST or a service file's; the URL must say where.
+    for url in (prod, "postgresql:///demo", "postgresql://postgres@localhost/demo?hostaddr=10.0.0.5"):
+        assert not offline.is_local(url), url
     with pytest.raises(ValueError, match="this machine"):
         offline.restore(tmp_path / "snapshot.dump", prod)
+
+
+def test_restore_reads_its_server_from_the_url_alone(tmp_path, monkeypatch):
+    monkeypatch.setenv("PGHOST", "192.0.2.1")  # the verifier's bypass: PGHOST behind a URL with no host
+    with pytest.raises(ValueError, match="this machine"):
+        offline.restore(tmp_path / "snapshot.dump", "postgresql:///dt_offline_demo_x")
+    with pytest.raises(ValueError, match="service"):  # a service file names its own server
+        offline.restore(tmp_path / "snapshot.dump", "postgresql://postgres@localhost/dt_offline_demo_x?service=prod")
 
 
 def test_pg_tools_get_the_password_from_the_environment_not_the_command_line():
@@ -185,7 +198,7 @@ def test_snapshot_restores_into_a_fresh_local_database(conn, db_url, tmp_path):
     dump = tmp_path / "dusttrace.dump"
     took = offline.snapshot(db_url, dump)
     assert took["bytes"] == dump.stat().st_size > 0
-    assert dump.read_bytes()[:5] == b"PGDMP"  # pg_dump's compressed custom format
+    assert tarfile.is_tarfile(dump)  # pg_dump's directory format, packed into one file
 
     target = _url(db_url, "_restored")
     try:
@@ -250,3 +263,70 @@ def test_restore_follows_postgis_in_its_own_schema(db_url, tmp_path):
     finally:
         for n in names:
             _drop(db_url, n)
+
+
+def _snapshot_bytes(dump):
+    """Every byte of every file in the snapshot, decompressed."""
+    with tarfile.open(dump) as tar:
+        raw = [(m.name, tar.extractfile(m).read()) for m in tar.getmembers() if m.isfile()]
+    return b"".join(gzip.decompress(b) if name.endswith(".gz") else b for name, b in raw)
+
+
+@needs_pg_tools
+def test_snapshot_leaves_out_hashed_addresses_and_node_keys(conn, db_url, tmp_path):
+    # Every column of hashed client addresses or node keys is blanked, or its table's rows stay behind. A
+    # new one fails here until the snapshot learns of it.
+    hashed = set(conn.execute("""select table_name, column_name from information_schema.columns
+                                 where table_schema = 'public' and column_name like '%%hash%%'""").fetchall())
+    assert hashed >= {("citizen_reports", "ip_hash"), ("nodes", "key_hash"), ("api_requests", "ip_hash")}
+    for table, column in hashed:
+        assert table in offline.SKIP_DATA or column in offline.BLANK.get(table, {}), f"{table}.{column}"
+
+    address = hashlib.sha256(b"report-salt:203.0.113.9").hexdigest()
+    report = conn.execute("""insert into citizen_reports (site_id, ward_id, kind, note, ip_hash)
+                             values ('A', 'K-East', 'uncovered_debris', 'dust over the wall', %s) returning id""",
+                          (address,)).fetchone()[0]
+    conn.execute("insert into report_photos (report_id, jpeg, width, height) values (%s, %s, 4, 3)",
+                 (report, b"\xff\xd8 a photo \xff\xd9"))
+    key = db.add_node(conn, {"id": "node-school-gate", "name": "School gate", "host_kind": "school",
+                             "lat": 19.11, "lon": 72.87}, "K-East")
+    key_hash = hashlib.sha256(key.encode()).hexdigest()
+    conn.execute("insert into api_requests (ip_hash, path) values (%s, '/api/public/v1/forecast')", (address,))
+    conn.commit()
+
+    dump = tmp_path / "dusttrace.dump"
+    offline.snapshot(db_url, dump)
+    data = _snapshot_bytes(dump)
+    assert address.encode() not in data and key_hash.encode() not in data
+    assert b"dust over the wall" in data and b"a photo".hex().encode() in data  # the rows the demo shows stay
+
+    target = _url(db_url, "_scrubbed")
+    try:
+        offline.restore(dump, target)
+        with psycopg.connect(target) as c:
+            assert c.execute("select id, note, ip_hash from citizen_reports").fetchall() == [(report, "dust over the wall", None)]
+            assert c.execute("select report_id, width, height from report_photos").fetchall() == [(report, 4, 3)]
+            node = c.execute("select name, active, key_hash from nodes where id = 'node-school-gate'").fetchone()
+            assert node[:2] == ("School gate", True) and node[2] == offline.BLANK["nodes"]["key_hash"]
+            assert c.execute("select count(*) from api_requests").fetchone()[0] == 0
+    finally:
+        _drop(db_url, conninfo_to_dict(target)["dbname"])
+
+
+@needs_pg_tools
+def test_restore_ignores_the_libpq_environment_and_service_files(conn, db_url, tmp_path, monkeypatch):
+    dump = tmp_path / "dusttrace.dump"
+    offline.snapshot(db_url, dump)
+    services = tmp_path / "pg_service.conf"
+    services.write_text("[prod]\nhost=192.0.2.1\nhostaddr=192.0.2.1\nport=5432\ndbname=postgres\n")
+    remote = {"PGHOST": "192.0.2.1", "PGHOSTADDR": "192.0.2.1", "PGSERVICE": "prod", "PGSERVICEFILE": str(services),
+              "PGCONNECT_TIMEOUT": "2"}  # 192.0.2.1 is TEST-NET-1: reading any of these would time out
+    target = _url(db_url, "_env")
+    try:
+        for k, v in remote.items():
+            monkeypatch.setenv(k, v)
+        assert offline.restore(dump, target)["tables"] > 30
+        assert {k: offline.os.environ[k] for k in remote} == remote  # and the caller's environment is as it was
+    finally:
+        monkeypatch.undo()
+        _drop(db_url, conninfo_to_dict(target)["dbname"])

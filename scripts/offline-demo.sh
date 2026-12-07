@@ -10,11 +10,15 @@
 # production or newer) and its client tools, Node 22 with apps/web/node_modules (npm ci), Python 3.11+ with
 # the engine's packages (pip install -e services/engine), and openssl for an encrypted snapshot.
 #
-# Settings: DEMO_DATABASE_URL (default postgresql://postgres@localhost:5432/dusttrace_demo; must be on this
-# machine), DEMO_PORT (3000), DEMO_HOST (127.0.0.1; 0.0.0.0 lets a phone on the laptop's hotspot in),
+# Settings: DEMO_DATABASE_URL (default postgresql://postgres@localhost:5432/dusttrace_demo; must name this
+# machine, with any password in it), DEMO_PORT (3000), DEMO_HOST (127.0.0.1; 0.0.0.0 lets a phone on the laptop's hotspot in),
 # DEMO_PASSWORD (the console password; a random one is made and kept in offline/demo.env otherwise),
 # SNAPSHOT_PASSPHRASE (else openssl asks for it), PYTHON (python3).
 set -euo pipefail
+
+# Every connection goes where the URLs say: libpq's PG* settings (PGHOST, PGSERVICE ...) are dropped, for
+# psql, pg_isready, the engine and the console alike.
+for var in $(compgen -e); do case "$var" in PG*) unset "$var" ;; esac; done
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 KIT="$ROOT/offline"
@@ -34,7 +38,7 @@ need() { command -v "$1" >/dev/null 2>&1 || die "$1 is not installed (docs/demo.
 engine() { (cd "$ENGINE" && "$PY" -m dusttrace "$@"); }
 
 snapshot() {
-  need pg_dump; need "$PY"
+  need pg_dump; need pg_restore; need "$PY"
   [ -n "${DATABASE_URL:-}" ] || die "set DATABASE_URL to the database to snapshot (production's session pooler URL)"
   say "Snapshot of the database (DATABASE_URL)"
   engine snapshot

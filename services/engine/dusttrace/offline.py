@@ -1,6 +1,7 @@
 """The offline demo kit (PRD Round 2: "demoable live in 10 minutes without internet").
 
-While online: `snapshot` dumps the database into one compressed file, and `fetch_basemap` saves the map
+While online: `snapshot` dumps the database into one compressed file (no hashed client addresses, no node
+key hashes), and `fetch_basemap` saves the map
 tiles, fonts and style for the pilot wards into the console's public/ folder. At the venue: `restore` loads a
 snapshot into a fresh database on the laptop. scripts/offline-demo.sh wires them to the console;
 docs/demo.md is the runbook.
@@ -8,6 +9,7 @@ docs/demo.md is the runbook.
 
 from __future__ import annotations
 
+import gzip
 import json
 import logging
 import math
@@ -15,8 +17,10 @@ import os
 import re
 import shutil
 import subprocess
+import tarfile
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
@@ -33,6 +37,11 @@ from .sources import http
 log = logging.getLogger("dusttrace")
 
 MARK = "DustTrace offline demo"  # the comment on every database restore makes; it replaces only those
+# What a snapshot leaves out: every hashed client address and node key hash. The public API's request log (a
+# hashed address per row) keeps no rows. In the tables the demo shows, the column is blanked: null, or where
+# it can't be null, a value no key matches, so a restored node can't post readings.
+SKIP_DATA = ("api_requests",)
+BLANK = {"citizen_reports": {"ip_hash": None}, "nodes": {"key_hash": "left out of the offline snapshot"}}
 OPENFREEMAP = "https://tiles.openfreemap.org"
 OFFLINE_PATH = "/offline/basemap"  # where the console serves the extract (apps/web/public/offline/basemap)
 # Below this zoom a tile spans countries, with labels in every script; the extract starts here, so the
@@ -51,10 +60,23 @@ _ENV = {"host": "PGHOST", "hostaddr": "PGHOSTADDR", "port": "PGPORT", "user": "P
 # --- snapshot and restore ---------------------------------------------------------------------------------
 
 def is_local(url: str) -> bool:
-    """True when the database is on this machine: localhost, a loopback address or a Unix socket."""
+    """True when the URL itself names this machine: localhost, a loopback address or a socket directory. A URL
+    with no host is not: libpq would take the server from PGHOST or a service file."""
     info = conninfo_to_dict(url)
     hosts = (info.get("hostaddr") or info.get("host") or "").split(",")
-    return all(h in ("", "localhost", "127.0.0.1", "::1") or h.startswith("/") for h in hosts)
+    return all(h in ("localhost", "127.0.0.1", "::1") or h.startswith("/") for h in hosts)
+
+
+@contextmanager
+def _url_only():
+    """Hide libpq's environment (PGHOST, PGHOSTADDR, PGSERVICE, PGSERVICEFILE, PGPASSWORD ...) while the kit
+    connects, so its connections and the Postgres tools it runs go where the URL says and nowhere else. libpq
+    reads a service file only for a service name, which can then come from neither."""
+    saved = {k: os.environ.pop(k) for k in [k for k in os.environ if k.startswith("PG")]}
+    try:
+        yield
+    finally:
+        os.environ.update(saved)
 
 
 def pg_env(url: str) -> dict[str, str]:
@@ -85,18 +107,77 @@ def _latest_runs(conn) -> dict[str, str]:
 
 
 def snapshot(url: str, out: Path) -> dict:
-    """Dump the database's public schema to `out` in pg_dump's compressed custom format. The public API's
-    rate-limit log (salted hashes of client addresses) is left out: nothing reads it offline."""
+    """Dump the database's public schema to `out`: pg_dump's directory format (each table's data compressed),
+    packed into one tar file. Hashed client addresses and node key hashes stay behind (SKIP_DATA, BLANK)."""
+    pg_env(url)
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     part = out.with_name(out.name + ".part")
-    _pg(["pg_dump", "--format=custom", "--compress=9", "--schema=public", "--no-owner", "--no-privileges",
-         "--exclude-table-data=public.api_requests", f"--file={part}"], url)
-    part.replace(out)
-    with psycopg.connect(url) as c:
-        version = c.execute("show server_version").fetchone()[0]
-        runs = _latest_runs(c)
-    return {"file": str(out), "bytes": out.stat().st_size, "server_version": version, "latest_runs": runs}
+    with _url_only(), tempfile.TemporaryDirectory(prefix=".snapshot-", dir=out.parent) as tmp:
+        d = Path(tmp) / "dump"
+        _pg(["pg_dump", "--format=directory", "--compress=9", "--schema=public", "--no-owner", "--no-privileges",
+             *[f"--exclude-table-data=public.{t}" for t in SKIP_DATA], f"--file={d}"], url)
+        blanked = _blank(d, url)
+        with tarfile.open(part, "w") as tar:
+            for f in sorted(d.iterdir()):
+                tar.add(f, arcname=f.name)
+        part.replace(out)
+        with psycopg.connect(url) as c:
+            version = c.execute("show server_version").fetchone()[0]
+            runs = _latest_runs(c)
+    return {"file": str(out), "bytes": out.stat().st_size, "server_version": version, "latest_runs": runs,
+            "rows_blanked": blanked}
+
+
+def _blank(d: Path, url: str) -> dict[str, int]:
+    """Overwrite BLANK's columns in the data files of the directory dump `d`. Returns the rows per table."""
+    entries = {}
+    for line in _pg(["pg_restore", "--list", str(d)], url).stdout.splitlines():
+        m = re.match(r"^(\d+); \d+ \d+ TABLE DATA public (\S+) ", line)
+        if m and m.group(2) in BLANK:
+            entries[m.group(2)] = (m.group(1), line)
+    if not entries:
+        return {}
+    listing = d.parent / "blank.list"
+    listing.write_text("\n".join(line for _, line in entries.values()) + "\n")
+    script = _pg(["pg_restore", "--data-only", f"--use-list={listing}", "--file=-", str(d)], url).stdout
+    columns = {t: [c.strip().strip('"') for c in cols.split(",")]
+               for t, cols in re.findall(r"^COPY public\.(\S+) \((.*)\) FROM stdin;$", script, re.M)}
+    blanked = {}
+    for table, (dump_id, _) in entries.items():
+        cols = columns[table]
+        put = {cols.index(c): b"\\N" if v is None else v.encode() for c, v in BLANK[table].items() if c in cols}
+        path = next(p for p in (d / f"{dump_id}.dat.gz", d / f"{dump_id}.dat") if p.exists())
+        opener = gzip.open if path.suffix == ".gz" else open
+        with opener(path, "rb") as f:
+            rows = f.read().split(b"\n")
+        n = 0
+        for i, row in enumerate(rows):
+            if row in (b"", b"\\."):  # pg_dump ends the data with a \. line
+                continue
+            fields = row.split(b"\t")  # COPY's text format escapes tabs and newlines inside values
+            if len(fields) != len(cols):
+                raise RuntimeError(f"can't read {table}'s rows in the dump; the snapshot is not written")
+            for j, v in put.items():
+                fields[j] = v
+            rows[i], n = b"\t".join(fields), n + 1
+        with opener(path, "wb") as f:
+            f.write(b"\n".join(rows))
+        blanked[table] = n
+    return blanked
+
+
+def _unpack(dump: Path, into: Path) -> Path:
+    """The pg_dump archive inside a snapshot: the directory packed in it, or the file itself if it's one of
+    the kit's first snapshots (custom format)."""
+    if not tarfile.is_tarfile(dump):
+        return dump
+    with tarfile.open(dump) as tar:
+        for m in tar.getmembers():
+            if not (m.isfile() and re.fullmatch(r"\w+(\.\w+)*", m.name)):
+                raise ValueError(f"{dump} is not a DustTrace snapshot")
+        tar.extractall(into, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+    return into
 
 
 def _postgis_schema(schema_sql: str) -> str:
@@ -108,21 +189,28 @@ def restore(dump: Path, url: str) -> dict:
     """Load a snapshot into a fresh database at `url`, which must be on this machine. A database of that
     name is replaced only if an earlier restore made it; anything else stays untouched. Migrations newer
     than the snapshot are applied after, so the console and engine of this checkout find their tables."""
+    pg_env(url)  # refuses what it can't pass on, a service name among them, before connecting anywhere
     if not is_local(url):
-        raise ValueError("restore only writes to a database on this machine (localhost or a socket), never "
-                         "to the database a snapshot came from")
+        raise ValueError("restore only writes to a database on this machine (name localhost or a socket directory "
+                         "in the URL), never to the database a snapshot came from")
     dump = Path(dump)
     name = conninfo_to_dict(url).get("dbname")
     if not name:
         raise ValueError("name the database to restore into, e.g. postgresql://postgres@localhost:5432/dusttrace_demo")
+    with _url_only(), tempfile.TemporaryDirectory(prefix="dusttrace-restore-") as tmp:
+        return _restore(dump, url, name, Path(tmp))
+
+
+def _restore(dump: Path, url: str, name: str, tmp: Path) -> dict:
     admin = make_conninfo(url, dbname="postgres")
     with psycopg.connect(admin, autocommit=True) as c:
         row = c.execute("select shobj_description(oid, 'pg_database') from pg_database where datname=%s", (name,)).fetchone()
     if row is not None and not (row[0] or "").startswith(MARK):
         raise RuntimeError(f"database {name} exists and was not made by the demo kit; restore into another name")
 
-    schema = _postgis_schema(_pg(["pg_restore", "--schema-only", "--file=-", str(dump)], url).stdout)
-    listing = [line for line in _pg(["pg_restore", "--list", str(dump)], url).stdout.splitlines()
+    src = str(_unpack(dump, tmp / "dump"))
+    schema = _postgis_schema(_pg(["pg_restore", "--schema-only", "--file=-", src], url).stdout)
+    listing = [line for line in _pg(["pg_restore", "--list", src], url).stdout.splitlines()
                if not re.match(r"^\d+; \d+ \d+ (SCHEMA - public|COMMENT - SCHEMA public) ", line)]
     ident = sql.Identifier(name)
     with psycopg.connect(admin, autocommit=True) as c:
@@ -136,13 +224,9 @@ def restore(dump: Path, url: str) -> dict:
         c.execute(sql.SQL("create extension if not exists postgis schema {}").format(sql.Identifier(schema)))
         if schema != "public":  # as on Supabase, unqualified PostGIS calls find the extension
             c.execute(sql.SQL('alter database {} set search_path = "$user", public, {}').format(ident, sql.Identifier(schema)))
-    with tempfile.NamedTemporaryFile("w", suffix=".list", delete=False) as f:
-        f.write("\n".join(listing) + "\n")
-    try:
-        _pg(["pg_restore", "--no-owner", "--no-privileges", "--exit-on-error", "--single-transaction",
-             f"--use-list={f.name}", f"--dbname={name}", str(dump)], url)
-    finally:
-        os.unlink(f.name)
+    (tmp / "restore.list").write_text("\n".join(listing) + "\n")
+    _pg(["pg_restore", "--no-owner", "--no-privileges", "--exit-on-error", "--single-transaction",
+         f"--use-list={tmp / 'restore.list'}", f"--dbname={name}", src], url)
     with db.connect(url) as c:
         applied = db.migrate(c)
         c.execute("analyze")

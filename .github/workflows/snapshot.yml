@@ -1,8 +1,8 @@
 name: Offline snapshot
 
-# A snapshot of production for the offline demo at the finals (docs/demo.md): pg_dump of the public schema in
-# its compressed custom format, encrypted with the SNAPSHOT_PASSPHRASE secret, because any signed-in GitHub
-# user can download the artifacts of a public repository. Run by hand only, never on a schedule; the artifact
+# A snapshot of production for the offline demo at the finals (docs/demo.md): pg_dump of the public schema,
+# compressed, with no hashed client addresses or node key hashes, and encrypted with the SNAPSHOT_PASSPHRASE
+# secret, because any signed-in GitHub user can download the artifacts of a public repository. Run by hand only, never on a schedule; the artifact
 # is kept for 7 days. Restore it with: scripts/offline-demo.sh start dusttrace-<run id>.dump.enc
 
 on:
