@@ -99,7 +99,7 @@ export default async function Overview() {
                       <Link href={`/sites/${site.id}`} className="item">
                         <span className="bar" style={{ background: "var(--avoid)" }} />
                         <div>
-                          <div className="hd"><b>{siteLabel(site.id, site.name)}</b></div>
+                          <div className="hd"><b>{siteLabel(site.id, site.name)}</b>{site.demo && <span className="pill">Demo</span>}</div>
                           <div className="small" style={{ marginTop: 2 }}>Avoid {spanText(sp.from, sp.to)}</div>
                           <p>{sp.rows[0].reason}</p>
                           <p style={{ color: "var(--text)" }}>{moveText(sp)}</p>
