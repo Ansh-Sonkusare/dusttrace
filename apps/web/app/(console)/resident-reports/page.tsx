@@ -113,7 +113,7 @@ export default async function ResidentReportsPage() {
           <div className="ph"><h2>Checked recently</h2></div>
           <div className="pb">
             {decided.length === 0 ? <p className="small muted">No reports checked yet.</p> : (
-              <table className="tbl">
+              <div className="scroll-x"><table className="tbl">
                 <thead><tr><th>Sent</th><th>What</th><th>Where</th><th>Verdict</th><th>Photo label</th></tr></thead>
                 <tbody>{decided.map((r) => (
                   <tr key={r.id}>
@@ -122,7 +122,7 @@ export default async function ResidentReportsPage() {
                     <td>{r.photo ? <Mark r={r} /> : <span className="muted">No photo</span>}</td>
                   </tr>
                 ))}</tbody>
-              </table>
+              </table></div>
             )}
           </div>
         </section>
@@ -132,7 +132,7 @@ export default async function ResidentReportsPage() {
             <p className="small muted">A general image model (CLIP) labels each photo; it was never trained on Mumbai sites, so its labels are unevaluated until officers mark them. A label&apos;s precision shows once it has {MIN_MARKS} marks. The label never decides enforcement: only a verified report whose photo is labelled at 70% or more shifts the likely cause on its site&apos;s case, and a rejected report&apos;s label counts for nothing.</p>
             {marks.model === null ? <p className="small muted">No photo has been labelled yet.</p> : (
               <>
-                <table className="tbl">
+                <div className="scroll-x"><table className="tbl">
                   <thead><tr><th>Label</th><th>Marks</th><th>Right</th><th>Precision</th></tr></thead>
                   <tbody>{precision.map((p) => (
                     <tr key={p.label}>
@@ -140,7 +140,7 @@ export default async function ResidentReportsPage() {
                       <td className={p.precision === null ? "muted" : "tab"}>{p.precision === null ? "Not enough marks yet" : `${Math.round(p.precision * 100)}%`}</td>
                     </tr>
                   ))}</tbody>
-                </table>
+                </table></div>
                 <p className="small muted">Model: {marks.model}. Marks on an earlier model or prompt set are not counted here.</p>
               </>
             )}

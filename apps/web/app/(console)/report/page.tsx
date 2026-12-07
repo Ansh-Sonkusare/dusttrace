@@ -44,13 +44,13 @@ export default async function WeeklyReport() {
           <div className="ph"><h2>Spike days: forecast against what the stations measured</h2><span className="meta">Forecast issued 12 h or more ahead · ward mean of measured hours</span></div>
           <div className="pb">
             {days.length === 0 ? <p className="small muted" style={{ margin: 0 }}>No forecasts or readings this week.</p> : (
-              <table className="tbl">
+              <div className="scroll-x"><table className="tbl">
                 <thead><tr><th>Day (IST)</th><th>Forecast P(PM10 &gt; 100) ≥ 0.6</th><th>Ward mean above 100 µg/m³</th><th>Result</th></tr></thead>
                 <tbody>{days.map((d) => (
                   <tr key={d.day}><td>{dayName(d.day)}</td><td>{d.forecast ? "Yes" : "No"}</td><td>{d.result === "no_data" ? "–" : d.observed ? "Yes" : "No"}</td>
                     <td><span className={`pill ${RESULT[d.result][0]}`}>{RESULT[d.result][1]}</span></td></tr>
                 ))}</tbody>
-              </table>
+              </table></div>
             )}
           </div>
         </section>
@@ -58,7 +58,7 @@ export default async function WeeklyReport() {
         <section className="panel">
           <div className="ph"><h2>Dust kept off people by Safe-Work Windows</h2><span className="meta">Person·µg/m³·h · safe_windows, exposure_avoided, plan_acceptances</span></div>
           <div className="pb">
-            <table className="tbl">
+            <div className="scroll-x"><table className="tbl">
               <thead><tr><th>Hours</th><th>Without the plans</th><th>Avoidable by following them</th><th>Share</th><th>Share at 15 µg/m³ or more</th></tr></thead>
               <tbody>
                 <tr><td>Last 7 days, as forecast at the time ({past.hours} h)</td>
@@ -75,15 +75,15 @@ export default async function WeeklyReport() {
                 <tr><td>Plans sites accepted in the last 7 days{accepted.plans ? ` (${accepted.plans})` : ""}</td>
                   <td className="muted">–</td><td className="tab">{accepted.plans ? fmtExposure(accepted.avoided) : "None accepted"}</td><td className="muted" colSpan={2}>If followed</td></tr>
               </tbody>
-            </table>
+            </table></div>
             {bySite.some((x) => x.avoided > 0 && !x.demo) && (
-              <table className="tbl" style={{ marginTop: 12 }}>
+              <div className="scroll-x"><table className="tbl" style={{ marginTop: 12 }}>
                 <thead><tr><th>Most avoidable, latest run</th><th>Without the plan</th><th>Avoidable</th><th>Share</th><th>Share at 15 µg/m³ or more</th></tr></thead>
                 <tbody>{bySite.filter((x) => x.avoided > 0 && !x.demo).slice(0, 5).map((x) => (
                   <tr key={x.site_id}><td>{siteLabel(x.site_id, x.name)}</td><td className="tab">{fmtExposure(x.without_plan)}</td>
                     <td className="tab">{fmtExposure(x.avoided)}</td><td className="tab">{pct(x.avoided, x.without_plan)}</td><td className="tab">{pct(x.avoided_15, x.without_15)}</td></tr>
                 ))}</tbody>
-              </table>
+              </table></div>
             )}
             <p className="small muted" style={{ margin: "10px 0 0" }}>{EXPOSURE_DEFINITION} Real sites only. Accepted plans count from the hour they were accepted to the end of the plan&apos;s 24 h; whether a site moved its work is not checked.</p>
           </div>
@@ -92,30 +92,30 @@ export default async function WeeklyReport() {
         <section className="panel">
           <div className="ph"><h2>What the agent did</h2><span className="meta">Case actions this week, by rule · cases table</span></div>
           <div className="pb grid-case">
-            <table className="tbl"><thead><tr><th>Rule</th><th>Actions</th></tr></thead>
-              <tbody>{rules.length ? rules.map(([r, n]) => <tr key={r}><td>{r}</td><td className="tab">{n}</td></tr>) : <tr><td colSpan={2} className="muted">None</td></tr>}</tbody></table>
-            <table className="tbl"><thead><tr><th>Action</th><th>Count</th></tr></thead>
-              <tbody>{acts.slice(0, 8).map(([a, n]) => <tr key={a}><td>{ACTION_LABEL[a] ?? a}</td><td className="tab">{n}</td></tr>)}</tbody></table>
+            <div className="scroll-x"><table className="tbl"><thead><tr><th>Rule</th><th>Actions</th></tr></thead>
+              <tbody>{rules.length ? rules.map(([r, n]) => <tr key={r}><td>{r}</td><td className="tab">{n}</td></tr>) : <tr><td colSpan={2} className="muted">None</td></tr>}</tbody></table></div>
+            <div className="scroll-x"><table className="tbl"><thead><tr><th>Action</th><th>Count</th></tr></thead>
+              <tbody>{acts.slice(0, 8).map(([a, n]) => <tr key={a}><td>{ACTION_LABEL[a] ?? a}</td><td className="tab">{n}</td></tr>)}</tbody></table></div>
           </div>
         </section>
 
         <section className="panel">
           <div className="ph"><h2>Inspections and checks</h2><span className="meta">Officer outcomes · verifications table</span></div>
           <div className="pb grid-case">
-            <table className="tbl"><thead><tr><th>Inspection outcome</th><th>Visits</th></tr></thead>
-              <tbody>{outcomes.length ? outcomes.map(([o, n]) => <tr key={o}><td>{OUTCOMES[o as keyof typeof OUTCOMES] ?? o}</td><td className="tab">{n}</td></tr>) : <tr><td colSpan={2} className="muted">No inspections logged</td></tr>}</tbody></table>
-            <table className="tbl"><thead><tr><th>Did PM10 fall after a fix?</th><th>Checks</th></tr></thead>
-              <tbody>{checks.length ? checks.map(([v, n]) => <tr key={v}><td>{VERDICT[v] ?? v}</td><td className="tab">{n}</td></tr>) : <tr><td colSpan={2} className="muted">None checked yet</td></tr>}</tbody></table>
+            <div className="scroll-x"><table className="tbl"><thead><tr><th>Inspection outcome</th><th>Visits</th></tr></thead>
+              <tbody>{outcomes.length ? outcomes.map(([o, n]) => <tr key={o}><td>{OUTCOMES[o as keyof typeof OUTCOMES] ?? o}</td><td className="tab">{n}</td></tr>) : <tr><td colSpan={2} className="muted">No inspections logged</td></tr>}</tbody></table></div>
+            <div className="scroll-x"><table className="tbl"><thead><tr><th>Did PM10 fall after a fix?</th><th>Checks</th></tr></thead>
+              <tbody>{checks.length ? checks.map(([v, n]) => <tr key={v}><td>{VERDICT[v] ?? v}</td><td className="tab">{n}</td></tr>) : <tr><td colSpan={2} className="muted">None checked yet</td></tr>}</tbody></table></div>
           </div>
         </section>
 
         <section className="panel">
           <div className="ph"><h2>Dust Scores</h2><span className="meta">Latest run · {bands.map(([b, n]) => `${n} ${b}`).join(", ")}</span></div>
           <div className="pb">
-            <table className="tbl"><thead><tr><th>Lowest scores</th><th>Score</th><th>Band</th></tr></thead>
+            <div className="scroll-x"><table className="tbl"><thead><tr><th>Lowest scores</th><th>Score</th><th>Band</th></tr></thead>
               <tbody>{w.scores.slice(0, 8).map((s) => (
                 <tr key={s.site_id}><td>{siteLabel(s.site_id, s.name)}{s.demo ? " (demo)" : ""}</td><td className="tab">{Math.round(s.score)}</td><td>{s.band}</td></tr>
-              ))}</tbody></table>
+              ))}</tbody></table></div>
           </div>
         </section>
         <p className="small muted">Team ARA IGNITE: Ansh, Dhruv, Anuj, Sarang. Data: CPCB via OpenAQ, Copernicus CAMS and Open-Meteo, OpenStreetMap contributors (ohsome), Census of India 2011, Copernicus Sentinel-2.</p>

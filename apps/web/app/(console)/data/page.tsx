@@ -78,7 +78,7 @@ function Stations({ chk }: { chk: Chk }) {
       </div>
       <div className="pb">
         {chk.stations.length === 0 ? <p className="small muted" style={{ margin: 0 }}>No real station is loaded; the forecast runs on synthetic samples.</p> : (
-          <table className="tbl">
+          <div className="scroll-x"><table className="tbl">
             <thead><tr><th>Station</th><th>Newest reading</th><th>Status</th><th>CAMS fill error</th><th>Bias</th></tr></thead>
             <tbody>
               {chk.stations.map((s) => {
@@ -95,7 +95,7 @@ function Stations({ chk }: { chk: Chk }) {
                 );
               })}
             </tbody>
-          </table>
+          </table></div>
         )}
         <p className="small muted" style={{ marginBottom: 0 }}>
           The fill error is measured on each station&apos;s last 30 days of real readings, with the correction fitted only on the days before them, so it is the error a fill would have had.
@@ -119,14 +119,14 @@ function Sources({ chk }: { chk: Chk }) {
     <section className="panel">
       <div className="ph"><h2>Other sources</h2><span className="meta">Run {chk.run_id}, {s.data_mode}</span></div>
       <div className="pb">
-        <table className="tbl">
+        <div className="scroll-x"><table className="tbl">
           <thead><tr><th>Input</th><th>Source</th><th>State</th></tr></thead>
           <tbody>
             {rows.map(([what, src, state, ok]) => (
               <tr key={what}><td>{what}</td><td className="muted">{src}</td><td><span className={`pill ${ok ? "go" : "caution"}`}>{state}</span></td></tr>
             ))}
           </tbody>
-        </table>
+        </table></div>
       </div>
     </section>
   );

@@ -84,7 +84,7 @@ export default async function InspectPage() {
                   Reports within about {PLACE_RADIUS_M} m of each other are one place. They are not checked yet, so look before acting (photos are on <Link href="/resident-reports">Resident reports</Link>).
                   Confirming a place adds it to the site list and moves its reports to that site; the next run gives it Safe-Work Windows.
                 </p>
-                <table className="tbl">
+                <div className="scroll-x"><table className="tbl">
                   <thead><tr><th>Where</th><th>Reports</th><th>What residents saw</th><th>Latest</th><th></th><th></th></tr></thead>
                   <tbody>
                     {places.map((p) => (
@@ -104,7 +104,7 @@ export default async function InspectPage() {
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </table></div>
               </>
             )}
           </div>
@@ -129,7 +129,7 @@ export default async function InspectPage() {
                 Ground that turned from green to bare soil over the year. {sat.matched.length > 0 && <>Near known sites {sat.matched.join(", ")}, which confirms they are active (a second signal for the agent). </>}
                 The largest patches not on the site list are below. They are unverified: some will be roads, fields drying out or finished buildings, so look before acting. Confirming one adds it to the site list; the next run gives it Safe-Work Windows.
               </p>
-              <table className="tbl">
+              <div className="scroll-x"><table className="tbl">
                 <thead><tr><th>Where</th><th>Changed area</th><th></th><th></th></tr></thead>
                 <tbody>
                   {sat.unmatched.map((c) => (
@@ -147,7 +147,7 @@ export default async function InspectPage() {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </table></div>
             </div>}
           </section>
         )}

@@ -115,7 +115,7 @@ export default async function CasesPage() {
             {checks.recent.length === 0 ? (
               <p className="small muted" style={{ marginTop: 0 }}>No action has been checked yet. Six hours after an action, the agent compares PM10 downwind of the site with the same hours on earlier days with the same wind; a drop of 10% or more closes the case.</p>
             ) : (
-              <table className="tbl">
+              <div className="scroll-x"><table className="tbl">
                 <thead><tr><th>Site</th><th>Action</th><th>From</th><th>PM10 then</th><th>Comparable days</th><th>Result</th></tr></thead>
                 <tbody>
                   {checks.recent.map((v) => (
@@ -129,12 +129,12 @@ export default async function CasesPage() {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </table></div>
             )}
             {fixes.rows.length > 0 && (
               <>
                 <p className="small" style={{ margin: "16px 0 6px" }}><b>Which fix works for which cause</b></p>
-                <div style={{ overflowX: "auto" }}>
+                <div className="scroll-x">
                   <table className="tbl">
                     <thead><tr><th>Fix</th><th>All causes</th>{fixes.causes.map((k) => <th key={k}>Top cause: {CAUSE_LABEL[k] ?? "not known"}</th>)}</tr></thead>
                     <tbody>
