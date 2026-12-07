@@ -1,0 +1,61 @@
+name: Offline snapshot
+
+# A snapshot of production for the offline demo at the finals (docs/demo.md): pg_dump of the public schema,
+# compressed, with no hashed client addresses or node key hashes, and encrypted with the SNAPSHOT_PASSPHRASE
+# secret, because any signed-in GitHub user can download the artifacts of a public repository. Run by hand only, never on a schedule; the artifact
+# is kept for 7 days. Restore it with: scripts/offline-demo.sh start dusttrace-<run id>.dump.enc
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: forecast  # never alongside the hourly job, whose init-db takes table locks
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      SNAPSHOT_PASSPHRASE: ${{ secrets.SNAPSHOT_PASSPHRASE }}
+      DUMP: ${{ github.workspace }}/offline/dusttrace-${{ github.run_id }}.dump
+    defaults:
+      run:
+        working-directory: services/engine
+    steps:
+      - name: Check secrets
+        working-directory: .
+        run: |
+          if [ -z "$DATABASE_URL" ]; then echo "::error::Set the DATABASE_URL secret."; exit 1; fi
+          if [ -z "$SNAPSHOT_PASSPHRASE" ]; then echo "::error::Set the SNAPSHOT_PASSPHRASE secret; the snapshot is only ever uploaded encrypted."; exit 1; fi
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e .
+      - name: Postgres client of the server's major version
+        run: |
+          major=$(python -c "import os, psycopg; print(psycopg.connect(os.environ['DATABASE_URL']).info.server_version // 10000)")
+          sudo apt-get install -y postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y "postgresql-client-$major"
+          echo "/usr/lib/postgresql/$major/bin" >> "$GITHUB_PATH"
+      - name: Snapshot
+        run: python -m dusttrace snapshot --out "$DUMP"
+      - name: Encrypt
+        run: |
+          openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -pass env:SNAPSHOT_PASSPHRASE -in "$DUMP" -out "$DUMP.enc"
+          rm "$DUMP"
+          ls -l "$DUMP.enc"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dusttrace-snapshot-${{ github.run_id }}
+          path: ${{ env.DUMP }}.enc
+          retention-days: 7
+          compression-level: 0  # already compressed, and encrypted
+          if-no-files-found: error

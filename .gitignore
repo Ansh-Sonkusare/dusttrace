@@ -19,6 +19,13 @@ build/
 # generated
 apps/web/public/maplibre/
 
+# offline demo kit (docs/demo.md): snapshots of production data never go in git
+/offline/
+apps/web/public/offline/
+*.dump
+*.dump.enc
+*.dump.part
+
 # OS
 .DS_Store
 
