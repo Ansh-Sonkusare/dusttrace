@@ -14,6 +14,7 @@
   verify    data check: how much of the latest run is real; stores data_checks
   replay-rules  the evidence rules (D1, D6-D10) as of a past hour (--as-of), data up to it only; writes nothing
   case-file <id>  one case in the PRD's shape (JSON), with its state history; id as 142 or DT-KE-0142
+  label-photos  label every unlabelled resident photo, in every ward, with the photo model (needs the vision extra)
   all       init-db, seed, ingest, run
 """
 
@@ -28,7 +29,7 @@ import sys
 
 import pandas as pd
 
-from . import casefile, db, pipeline
+from . import casefile, db, photos, pipeline
 from .config import WARDS, load_seed, load_settings
 
 
@@ -56,6 +57,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("run")
     sub.add_parser("discover")
     sub.add_parser("verify")
+    sub.add_parser("label-photos")
     rr = sub.add_parser("replay-rules")
     rr.add_argument("--as-of", required=True, help="UTC hour, e.g. 2026-10-07T14:00Z; nothing after it is visible")
     cf = sub.add_parser("case-file", help="one case in the PRD's shape, as JSON")
@@ -122,6 +124,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"No case {args.case_id}.", file=sys.stderr)
                 return 1
             print(json.dumps(doc, indent=2, ensure_ascii=False))
+        if args.cmd == "label-photos":
+            print("photos:", json.dumps(photos.label_photos(conn)))
         if args.cmd == "discover":
             print("discover:", json.dumps(pipeline.discover_sites(conn, settings), indent=2, default=str))
         if args.cmd == "backtest":

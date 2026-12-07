@@ -7,7 +7,7 @@ import psycopg
 import pytest
 import pandas as pd
 
-from dusttrace import db, pipeline
+from dusttrace import agent, db, pipeline
 
 
 def one(conn, sql, params=()):
@@ -1426,3 +1426,40 @@ def test_cases_from_before_the_state_history_get_it_from_their_own_record(conn):
     assert one(conn, "select count(*) from case_states where case_id=%s", (cid,))[0] == 2
     # Decided before trigger details were kept: as of its last run's clock, not the time the row was written.
     assert casefile.export(conn, cid)["trigger"]["as_of"] == "2026-11-23T18:30:00+05:30"
+
+
+def _photo_report(conn, site, status, label="uncovered_debris", conf=0.9, at=None, reviewed=None, marked=None):
+    rid = one(conn, """insert into citizen_reports (site_id, ward_id, kind, status, at, reviewed_at)
+                       values (%s, 'K-East', 'uncovered_debris', %s, %s, %s) returning id""", (site, status, at, reviewed))[0]
+    conn.execute("""insert into report_photos (report_id, jpeg, width, height, label, label_confidence, label_model, labelled_at)
+                    values (%s, %s, 640, 480, %s, %s, 'test model', %s)""", (rid, b"\xff\xd8\xff\xd9", label, conf, reviewed))
+    if marked is not None:
+        conn.execute("""insert into photo_label_marks (report_id, label, label_model, label_confidence, correct, marked_at)
+                        values (%s, %s, 'test model', %s, %s, %s)""", (rid, label, conf, marked[0], marked[1]))
+    conn.commit()
+
+
+def test_only_a_verified_report_s_photo_label_informs_the_cause_and_never_enforcement(conn, settings):
+    now = pipeline.now_hour()
+    sent, checked = (now - pd.Timedelta(hours=5)).to_pydatetime(), (now - pd.Timedelta(hours=1)).to_pydatetime()
+    _photo_report(conn, "C", "verified", at=sent, reviewed=checked)
+    _photo_report(conn, "E", "rejected", at=sent, reviewed=checked)
+    _photo_report(conn, "A", "new", at=sent)
+    _photo_report(conn, "F", "verified", at=sent, reviewed=checked, marked=(False, checked))   # an officer said it's wrong
+    _photo_report(conn, "B", "verified", at=(now - pd.Timedelta(days=8)).to_pydatetime(), reviewed=checked)  # too old
+    _photo_report(conn, "D", "verified", label=None, conf=None, at=sent, reviewed=checked)  # the model could not read it
+    sig = db.site_signals(conn, "K-East", now)
+    assert sig["C"]["photo_labels"] == [("uncovered_debris", pytest.approx(0.9))]
+    assert all(sig[s]["photo_labels"] == [] for s in "ABDEF")
+    assert sig["E"]["reports"] == 0 and sig["A"]["reports"] == sig["F"]["reports"] == 1
+
+    sites = {s["site_id"]: s for s in pipeline.replay_rules(conn, settings, now)["sites"]}
+    acts = lambda s: {a["action"]: a for a in sites[s]["actions"]}
+    assert "photo model" in acts("C")["ORDER_COVER_DEBRIS"]["reason"]
+    assert sites["C"]["signals"] == ["citizen reports"]  # the label is no second signal
+    assert not set(acts("C")) & agent.ENFORCEMENT_FROM_CAUSE
+    for s in "AEF":  # C and E are both "structure" sites; only the verified report's label counted
+        assert "ORDER_COVER_DEBRIS" not in acts(s), s
+    # Replayed before the officer verified it, the label did not count yet.
+    earlier = {s["site_id"]: s for s in pipeline.replay_rules(conn, settings, now - pd.Timedelta(hours=3))["sites"]}
+    assert not any(a["action"] == "ORDER_COVER_DEBRIS" for a in earlier["C"]["actions"])

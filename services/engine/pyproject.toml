@@ -16,6 +16,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+# The photo model (issue #74): only the label-photos job and its tests need these.
+vision = ["onnxruntime>=1.17", "pillow>=10"]
 
 [project.scripts]
 dusttrace = "dusttrace.cli:main"

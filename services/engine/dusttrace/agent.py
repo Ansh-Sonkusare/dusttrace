@@ -62,6 +62,13 @@ PRIORS = {
     "debris": {"uncovered_debris": 0.5, "truck_trackout": 0.2},
     "structure": {"truck_trackout": 0.35, "dry_excavation": 0.15},
 }
+# The photo model's label on a resident's photo (issue #74) says what the site shows, so a confident one weighs
+# like the site's activity. It informs the cause only: it is never one of D1's signals (the report already
+# counts once, as "citizen reports"). "no_barricade" and "unclear" name no cause.
+PHOTO_CAUSE = {"uncovered_debris": "uncovered_debris", "dry_excavation": "dry_excavation",
+               "uncovered_truck": "truck_trackout"}
+PHOTO_CONFIDENCE = 0.7
+PHOTO_WEIGHT = 0.5
 
 
 @dataclass
@@ -97,6 +104,7 @@ class SiteContext:
     spike_p: float | None = None       # the highest P(PM10 > 100) among spike_hours
     site_photo: str | None = None      # the site's reply to a photo request on its open case, as the officer read it:
     # "problem" (it shows dust or its cause) or "in_order"
+    photo_labels: list = field(default_factory=list)  # (label, confidence) on photos of reports an officer verified
 
 
 @dataclass
@@ -161,10 +169,21 @@ def verified_close(reason: str) -> Action:
     return _act("CLOSE_NO_ACTION", reason, rule="verified drop")
 
 
+def photo_causes(c: SiteContext) -> dict[str, float]:
+    """Causes a confident photo label points to, each with the most confident such label."""
+    out: dict[str, float] = {}
+    for label, conf in c.photo_labels:
+        if label in PHOTO_CAUSE and conf >= PHOTO_CONFIDENCE:
+            out[PHOTO_CAUSE[label]] = max(conf, out.get(PHOTO_CAUSE[label], 0.0))
+    return out
+
+
 def hypotheses(c: SiteContext) -> list[tuple[str, float]]:
     w = {k: 0.05 for k in CAUSES}
     for k, v in PRIORS.get(c.activity, {}).items():
         w[k] += v
+    for k in photo_causes(c):
+        w[k] += PHOTO_WEIGHT
     if c.has_sensor and c.trust is not None and c.trust < 40:
         w["sensor_fault"] += 0.3
     if c.citizen_reports or c.sensor_hot_hours:
@@ -342,13 +361,17 @@ def decide(c: SiteContext) -> Decision | None:
                     or c.satellite_active or c.exceedances_7d)
     cause = hyp[0][0]
     where = f" at {c.pm_station}" if c.pm_station else ""
+    seen = photo_causes(c).get(cause)
+    label = next((k for k, v in PHOTO_CAUSE.items() if v == cause), "")
+    photo = (f" (the photo model labels the photo in a verified resident report {label.replace('_', ' ')}, "
+             f"{int(seen * 100 + 1e-9)}%; the label is the model's, not an officer's)") if seen else ""
     if emitting and cause == "truck_trackout":
         why = (f"coarse dust{where} at night, when trucks run" if c.pm_signature == "coarse_night"
                else "truck track-out is the most likely cause")
-        acts.append(_act("ORDER_WHEEL_WASH", f"F10: {why}; wash wheels at the gate, cover loads and sweep the gate."))
+        acts.append(_act("ORDER_WHEEL_WASH", f"F10: {why}{photo}; wash wheels at the gate, cover loads and sweep the gate."))
     if emitting and cause == "uncovered_debris":
-        acts.append(_act("ORDER_COVER_DEBRIS", "F10: uncovered debris is the most likely cause; cover it with green net "
-                                               f"by {_ist(c.now + COVER_DEADLINE)}.", deadline=c.now + COVER_DEADLINE))
+        acts.append(_act("ORDER_COVER_DEBRIS", f"F10: uncovered debris is the most likely cause{photo}; cover it with green "
+                                               f"net by {_ist(c.now + COVER_DEADLINE)}.", deadline=c.now + COVER_DEADLINE))
     if "dry_windy" in triggers and not any(a.action == "PRE_WET_SITE" for a in acts):
         first = min(c.dry_windy_hours)
         acts.append(_act("PRE_WET_SITE", f"F10: dry ground and strong wind from {_ist(first)}; pre-wet the site "

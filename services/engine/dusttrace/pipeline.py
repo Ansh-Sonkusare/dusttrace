@@ -468,6 +468,7 @@ def rule_evidence(conn, ward_id: str, sites: pd.DataFrame, now: pd.Timestamp, si
                              for d, h in days.items()],
             non_construction=signature.non_construction(causes), ignored_windows=ignored.get(s["id"], 0),
             referred=sig.get("referred", False), citizen_reports=sig.get("reports", 0),
+            photo_labels=sig.get("photo_labels", []),
             confirmed_violation=sig.get("confirmed_violation", False), satellite_active=sig.get("satellite", False),
             receptor_node_hot=s["id"] in hot, sensitive_node_hot=s["id"] in hot_sensitive)
     return out, att
