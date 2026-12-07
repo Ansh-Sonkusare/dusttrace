@@ -3,7 +3,7 @@ import { siteLabel } from "@/lib/sites";
 import DustMap from "@/components/DustMap";
 import NoRun from "@/components/Empty";
 import Link from "next/link";
-import { getAcceptedAvoided, getAlerts, getKpis, getLatestRun, getPlumes, getReceptors, getSites, getNodes, getStations, getWard, getWardExposure, getWardForecast, getWeather, getWindows } from "@/lib/queries";
+import { getAcceptedAvoided, getAlerts, getKpis, getLatestRun, getPlumes, getReceptors, getSites, getNodes, getStations, getTrajectories, getWard, getWardExposure, getWardForecast, getWeather, getWindows } from "@/lib/queries";
 import { EXPOSURE_DEFINITION, fmtExposure, moveText } from "@/lib/exposure";
 import { kpiTiles } from "@/lib/kpi";
 import { dataNotice } from "@/lib/notice";
@@ -12,18 +12,19 @@ import { spanText } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
-const ALERT_TONE = { critical: "var(--avoid)", action: "var(--caution)", receptor: "var(--dust)", sensor: "var(--line-2)" } as const;
+// A node alert is a measured reading above the standard at a school or hospital: a critical reading.
+const ALERT_TONE = { critical: "var(--avoid)", action: "var(--caution)", node: "var(--avoid)", receptor: "var(--dust)", sensor: "var(--line-2)" } as const;
 
 export default async function Overview() {
   const [ward, run] = await Promise.all([getWard(), getLatestRun()]);
   if (!ward || !run) return (<><TopBar ward={ward} run={run} /><main className="view"><NoRun /></main></>);
 
-  const [fc, windows, plumes, wx, sites, receptors, stations, kpis, alerts, nodes, ex, accepted] = await Promise.all([
+  const [fc, windows, plumes, wx, sites, receptors, stations, kpis, alerts, nodes, ex, accepted, lines] = await Promise.all([
     getWardForecast(run.id), getWindows(run.id), getPlumes(run.id), getWeather(run.issued_at),
     getSites(), getReceptors(), getStations(run.metrics.stations), getKpis(run), getAlerts(run.id), getNodes(),
-    getWardExposure(run.id), getAcceptedAvoided(),
+    getWardExposure(run.id), getAcceptedAvoided(), getTrajectories(run.id),
   ]);
-  const hours = buildMapHours(windows, plumes, wx);
+  const hours = buildMapHours(windows, plumes, wx, lines);
   const notice = dataNotice(run.data_mode, run.metrics.newest_real_reading, run.issued_at, run.metrics.filled?.stations ?? 0);
 
   const nextAvoid = sites.flatMap((s) =>
@@ -46,7 +47,7 @@ export default async function Overview() {
         </section>
         <div className="grid2">
           <section className="panel" aria-label="Plume map">
-            <div className="ph"><h2>Plume map</h2><span className="meta">Gaussian plume, hourly</span></div>
+            <div className="ph"><h2>Plume map</h2><span className="meta">Gaussian plume and air paths to the stations, hourly</span></div>
             <DustMap center={[ward.center_lon, ward.center_lat]} boundary={ward.boundary} sites={sites} receptors={receptors} stations={stations} nodes={nodes} hours={hours} />
           </section>
           <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
@@ -75,17 +76,11 @@ export default async function Overview() {
             <div className="pb">
               {alerts.length === 0 ? <p className="small muted">No alerts in this run.</p> : (
                 <ul className="list">
-                  {alerts.slice(0, 6).map((a) => (
-                    <li key={a.id}>
-                      <Link href={a.case_id ? "/cases" : `/sites/${a.site_id}`} className="item">
-                        <span className="bar" style={{ background: ALERT_TONE[a.kind] }} />
-                        <div>
-                          <div className="hd"><b>{a.title}</b></div>
-                          <p>{a.action}</p>
-                        </div>
-                      </Link>
-                    </li>
-                  ))}
+                  {alerts.slice(0, 6).map((a) => {
+                    const body = (<><span className="bar" style={{ background: ALERT_TONE[a.kind] }} /><div><div className="hd"><b>{a.title}</b></div><p>{a.action}</p></div></>);
+                    const href = a.case_id ? "/cases" : a.site_id ? `/sites/${a.site_id}` : null;  // a node alert is about a place, not a site
+                    return <li key={a.id}>{href ? <Link href={href} className="item">{body}</Link> : <div className="item">{body}</div>}</li>;
+                  })}
                 </ul>
               )}
               {alerts.length > 6 && <p className="small muted" style={{ margin: "8px 0 0" }}>{alerts.length - 6} more on the Cases page.</p>}

@@ -3,6 +3,11 @@ import type { AuditBench } from "./audit";
 import { nodeStatus } from "./node";
 import { groupReports, PLACE_DAYS, type Place } from "./places";
 import type { DayRow, InputChange } from "./forecastDays";
+import type { StationPmRow } from "./stationPm";
+import { FIX_ACTIONS, type FixRow } from "./cases";
+import type { MarkCount } from "./photoLabel";
+import type { Replays } from "./replay";
+import type { DiscoveryScore } from "./satellite";
 
 export type Status = "go" | "caution" | "avoid";
 
@@ -51,6 +56,9 @@ export interface WindowRow {
 }
 export interface PlumeRow { site_id: string; ts: string; geojson: string | null; max_conc: number }
 export interface WxRow { ts: string; wind_speed: number; wind_dir: number; blh: number }
+// A station's back-trajectory in one of the hours the inspection ranking reads (migration 0028): the sites it passes
+// over or near in a likely-spike hour, how far up the line and how far off it.
+export interface TrajectoryRow { station_id: string; ts: string; p_exceed: number; geojson: string; sites: { site_id: string; along_m: number; cross_m: number }[] }
 
 const iso = (d: unknown) => new Date(d as string).toISOString();
 
@@ -215,6 +223,14 @@ export async function getPlumes(runId: number): Promise<PlumeRow[]> {
   return r.map((p) => ({ ...p, ts: iso(p.ts) }));
 }
 
+export async function getTrajectories(runId: number): Promise<TrajectoryRow[]> {
+  const r = await q<TrajectoryRow>(
+    "select station_id, ts, p_exceed, st_asgeojson(geom, 6) as geojson, sites from back_trajectories where run_id=$1 order by ts, station_id",
+    [runId],
+  );
+  return r.map((t) => ({ ...t, ts: iso(t.ts) }));
+}
+
 export async function getWeather(fromTs: string, hours = 48): Promise<WxRow[]> {
   const r = await q<WxRow>(
     `select ts, wind_speed, wind_dir, blh from weather_hourly
@@ -249,50 +265,100 @@ export interface RankRow {
   site_id: string; name: string; rank: number; score: number; reasons: string[];
   components: { upwind: number; trust: number; reports: number; unsensored: number; violations: number };
   demo: boolean; source: string; lat: number; lon: number;
+  dust_score: number | null; incentive: "top" | "fewer_visits" | null;
 }
 
-// The ranked "Inspect today" list (F4) for a run.
+// The ranked "Inspect today" list (F4) for a run, ordered with the Dust Score incentives (F8).
 export async function getRanking(runId: number): Promise<RankRow[]> {
   return q<RankRow>(
-    `select r.site_id, s.name, r.rank, r.score, r.reasons, r.components, s.demo, s.source, s.lat, s.lon
+    `select r.site_id, s.name, r.rank, r.score, r.reasons, r.components, s.demo, s.source, s.lat, s.lon,
+            r.dust_score, r.incentive
        from inspection_rank r join sites s on s.id = r.site_id where r.run_id=$1 order by r.rank`,
     [runId],
   );
 }
 
+// A site's reply to a photo request, as the officer recorded it (migration 0027).
+export interface PhotoReplyRow { received: boolean; finding: "problem" | "in_order" | null; answered_at: string; width: number | null; height: number | null }
 export interface CaseAction {
   id: number; phase: "initial" | "final"; action: string; type: string; route: "auto" | "site" | "L1" | "L2";
   rule: string; reason: string; status: string; at: string | null; deadline: string | null; decided_by: string | null;
+  reply: PhotoReplyRow | null;
 }
 export interface CaseRow {
-  id: number; site_id: string; site_name: string; state: string; triggers: string[]; signals: string[];
+  id: number; site_id: string; site_name: string; ward_id: string; state: string; triggers: string[]; signals: string[];
   hypotheses: [string, number][]; what_changed: string | null; stop_reason: string | null;
-  opened_at: string; updated_at: string; actions: CaseAction[];
+  opened_at: string; updated_at: string; actions: CaseAction[]; history: { state: string; at: string }[];
 }
 
-// Open cases (F12) with their actions, the ones waiting on an officer first.
+// Open cases (F12) with their actions, photo replies and state history, the ones waiting on an officer first.
 export async function getOpenCases(): Promise<CaseRow[]> {
   const rows = await q<CaseRow>(
-    `select c.id, c.site_id, s.name as site_name, c.state, c.triggers, c.signals, c.hypotheses, c.what_changed,
+    `select c.id, c.site_id, s.name as site_name, s.ward_id, c.state, c.triggers, c.signals, c.hypotheses, c.what_changed,
             c.stop_reason, c.opened_at, c.updated_at,
-            coalesce((select json_agg(a order by a.phase desc, a.id) from case_actions a where a.case_id = c.id), '[]') as actions
+            coalesce((select json_agg(to_jsonb(a) || jsonb_build_object('reply',
+                       (select jsonb_build_object('received', r.received, 'finding', r.finding, 'answered_at', r.answered_at,
+                                                  'width', r.width, 'height', r.height)
+                          from evidence_replies r where r.action_id = a.id)) order by a.phase desc, a.id)
+                        from case_actions a where a.case_id = c.id), '[]') as actions,
+            coalesce((select json_agg(json_build_object('state', h.state, 'at', h.at) order by h.at, h.id)
+                        from case_states h where h.case_id = c.id), '[]') as history
        from cases c join sites s on s.id = c.site_id
       where c.closed_at is null and s.ward_id=$1
       order by (select count(*) from case_actions a where a.case_id = c.id and a.status='proposed') desc, c.site_id`,
     [await ward()],
   );
-  return rows.map((r) => ({ ...r, opened_at: iso(r.opened_at), updated_at: iso(r.updated_at) }));
+  return rows.map((r) => ({ ...r, opened_at: iso(r.opened_at), updated_at: iso(r.updated_at),
+                            history: r.history.map((h) => ({ ...h, at: iso(h.at) })) }));
 }
 
-export interface Inspection { id: number; site_id: string; site_name: string; outcome: string; note: string | null; officer: string | null; at: string }
+// The case file in the PRD's shape, built by Postgres (case_file(), migration 0027) like `dusttrace case-file`.
+export async function getCaseFile(id: number): Promise<Record<string, unknown> | null> {
+  const r = await q<{ doc: Record<string, unknown> | null }>("select case_file($1) as doc", [id]);
+  return r[0]?.doc ?? null;
+}
+
+// The photo a site sent in reply to a photo request (behind the console password, like residents' photos).
+export async function getSitePhoto(actionId: string): Promise<Buffer | null> {
+  const r = await q<{ jpeg: Buffer }>("select jpeg from evidence_replies where action_id=$1 and received", [actionId]);
+  return r[0]?.jpeg ?? null;
+}
+
+// An officer's inspection; `at` is when they tapped, `received_at` when the server got it (null before issue #70).
+export interface Inspection {
+  id: number; site_id: string; site_name: string; outcome: string; note: string | null; officer: string | null; at: string;
+  received_at: string | null; photo: { width: number; height: number } | null;
+}
+
+const INSPECTION_SQL = `select i.id::int, i.site_id, s.name as site_name, i.outcome, i.note, i.officer, i.at, i.received_at,
+            case when p.inspection_id is null then null else json_build_object('width', p.width, 'height', p.height) end as photo
+       from inspections i join sites s on s.id = i.site_id left join inspection_photos p on p.inspection_id = i.id`;
+const inspection = (x: Inspection): Inspection => ({ ...x, at: iso(x.at), received_at: x.received_at ? iso(x.received_at) : null });
 
 export async function getRecentInspections(limit = 10): Promise<Inspection[]> {
-  const r = await q<Inspection>(
-    `select i.id, i.site_id, s.name as site_name, i.outcome, i.note, i.officer, i.at
-       from inspections i join sites s on s.id = i.site_id where s.ward_id=$1 order by i.at desc limit $2`,
-    [await ward(), limit],
-  );
-  return r.map((x) => ({ ...x, at: iso(x.at) }));
+  const r = await q<Inspection>(`${INSPECTION_SQL} where s.ward_id=$1 order by i.at desc, i.id desc limit $2`, [await ward(), limit]);
+  return r.map(inspection);
+}
+
+export async function getSiteInspections(siteId: string, limit = 10): Promise<Inspection[]> {
+  const r = await q<Inspection>(`${INSPECTION_SQL} where i.site_id=$1 order by i.at desc, i.id desc limit $2`, [siteId, limit]);
+  return r.map(inspection);
+}
+
+// The latest outcome logged today (IST) at each of the ward's sites.
+export async function getLoggedToday(): Promise<Record<string, { outcome: string; at: string }>> {
+  const r = await q<{ site_id: string; outcome: string; at: string }>(
+    `select distinct on (i.site_id) i.site_id, i.outcome, i.at
+       from inspections i join sites s on s.id = i.site_id
+      where s.ward_id=$1 and i.at >= (date_trunc('day', now() at time zone 'Asia/Kolkata') at time zone 'Asia/Kolkata')
+      order by i.site_id, i.at desc, i.id desc`,
+    [await ward()]);
+  return Object.fromEntries(r.map((x) => [x.site_id, { outcome: x.outcome, at: iso(x.at) }]));
+}
+
+export async function getInspectionPhoto(inspectionId: string): Promise<Buffer | null> {
+  const r = await q<{ jpeg: Buffer }>("select jpeg from inspection_photos where inspection_id=$1", [inspectionId]);
+  return r[0]?.jpeg ?? null;
 }
 
 // Actions on each site's open case that wait on the ward officer (route L1).
@@ -315,6 +381,34 @@ export async function getDustScores(runId: number, siteId?: string): Promise<Dus
       order by site_id`,
     [runId, siteId ?? null],
   );
+}
+
+// Active sites with a Dust Score in the run: only what the public shape (publicScores) keeps is selected.
+export async function getScoredSites(runId: number) {
+  return q<{ site_id: string; name: string; score: number; band: string; demo: boolean; lat: number; lon: number }>(
+    `select d.site_id, s.name, d.score, d.band, s.demo, s.lat, s.lon from dust_scores d join sites s on s.id = d.site_id
+      where d.run_id=$1 and s.active order by s.demo, s.id`,
+    [runId],
+  );
+}
+
+// Real stations (not seed placeholders) that have measured PM10, nearest to the site first, each with its
+// newest measured hour and the newest hour its ward's latest run filled from CAMS (issue #28).
+export async function getStationPm(siteId: string): Promise<StationPmRow[]> {
+  const rows = await q<StationPmRow>(
+    `select st.name as station, st_distance(st.geom, s.geom)::float as metres, m.ts as measured_ts, m.pm10::float as measured_pm10,
+            (lr.metrics #>> array['filled', 'corrections', st.id, 'latest', 'ts'])::timestamptz as filled_ts,
+            (lr.metrics #>> array['filled', 'corrections', st.id, 'latest', 'pm10'])::float as filled_pm10
+       from sites s
+       join stations st on st.source <> 'seed'
+       join lateral (select r.ts, r.pm10 from readings r where r.station_id = st.id and not r.synthetic and r.pm10 is not null
+                      order by r.ts desc limit 1) m on true
+       left join latest_run lr on lr.ward_id = st.ward_id
+      where s.id = $1
+      order by metres`,
+    [siteId],
+  );
+  return rows.map((r) => ({ ...r, measured_ts: r.measured_ts && iso(r.measured_ts), filled_ts: r.filled_ts && iso(r.filled_ts) }));
 }
 
 // Reports from one device: in the last hour, and today for the same site (or for places with no site).
@@ -341,19 +435,36 @@ export async function wardAt(lat: number, lon: number): Promise<string | null> {
 export interface CitizenReport {
   id: number; kind: string; note: string | null; status: "new" | "verified" | "rejected"; at: string; reviewed_at: string | null;
   site_id: string | null; site_name: string | null; lat: number | null; lon: number | null; accuracy_m: number | null;
-  photo: { width: number; height: number } | null;
+  // label and confidence: the photo model's, once it has run (issue #74); tried: it ran, even if it could not read
+  // the photo; correct: an officer's mark on the label
+  photo: { width: number; height: number; label: string | null; confidence: number | null; tried: boolean; correct: boolean | null } | null;
 }
 
 // Residents' reports in the ward: the new ones waiting on an officer, or the latest decided ones.
 export async function getReports(status: "new" | "reviewed", limit = 50): Promise<CitizenReport[]> {
   const r = await q<CitizenReport>(
     `select c.id::int, c.kind, c.note, c.status, c.at, c.reviewed_at, c.site_id, s.name as site_name, c.lat, c.lon, c.accuracy_m,
-            case when p.report_id is null then null else json_build_object('width', p.width, 'height', p.height) end as photo
+            case when p.report_id is null then null else json_build_object('width', p.width, 'height', p.height,
+              'label', p.label, 'confidence', p.label_confidence, 'tried', p.labelled_at is not null,
+              'correct', m.correct) end as photo
        from citizen_reports c left join sites s on s.id = c.site_id left join report_photos p on p.report_id = c.id
+       left join photo_label_marks m on m.report_id = c.id
       where c.ward_id=$1 and (case when $2 = 'new' then c.status = 'new' else c.status <> 'new' end)
       order by coalesce(c.reviewed_at, c.at) desc, c.id desc limit $3`,
     [await ward(), status, limit]);
   return r.map((x) => ({ ...x, at: iso(x.at), reviewed_at: x.reviewed_at ? iso(x.reviewed_at) : null }));
+}
+
+// Officers' marks on the photo model's labels (issue #74), per label, for the model that labelled the latest
+// photo. Marks from both wards count: it is one model.
+export async function getLabelMarks(): Promise<{ model: string | null; counts: MarkCount[] }> {
+  const [cur] = await q<{ model: string }>(
+    "select label_model as model from report_photos where labelled_at is not null order by labelled_at desc limit 1");
+  if (!cur) return { model: null, counts: [] };
+  const counts = await q<MarkCount>(
+    `select label, count(*)::int as marks, (count(*) filter (where correct))::int as "right"
+       from photo_label_marks where label_model=$1 group by label`, [cur.model]);
+  return { model: cur.model, counts };
 }
 
 // Places residents reported where no site is registered: not-rejected reports from the last 7 days, grouped.
@@ -377,12 +488,12 @@ export async function getLastAcceptance(siteId: string): Promise<{ accepted_at: 
   return r[0] ? { ...r[0], accepted_at: iso(r[0].accepted_at) } : null;
 }
 
-export interface AlertRow { id: number; kind: "critical" | "action" | "receptor" | "sensor"; site_id: string | null; case_id: number | null; title: string; action: string }
+export interface AlertRow { id: number; kind: "critical" | "action" | "node" | "receptor" | "sensor"; site_id: string | null; case_id: number | null; title: string; action: string }
 
 export async function getAlerts(runId: number): Promise<AlertRow[]> {
   return q<AlertRow>(
     `select id, kind, site_id, case_id, title, action from alerts where run_id=$1
-      order by array_position(array['critical','action','receptor','sensor'], kind), site_id`,
+      order by array_position(array['node','critical','action','receptor','sensor'], kind), site_id, node_id`,
     [runId],
   );
 }
@@ -416,12 +527,13 @@ export interface Backtest {
   daily: { ward?: Record<string, BtDay>; stations?: Record<string, BtDay>;
            window?: { ward_days: number; ward_exceed_days: number; station_days: number; station_exceed_days: number } } | null;
   spike_day: { day: string; actual_mean: number; issued_at: string | null; lead_hours?: number; forecast_mean?: number; p_exceed_max?: number; flagged?: boolean } | null;
+  replays: Replays | null; // null for back-tests stored before the replays (migration 0028)
   note: string | null;
 }
 
 export async function getLatestBacktest(kind: "standard" | "outage_replay" = "standard"): Promise<Backtest | null> {
   const r = await q<Backtest>(
-    `select id, created_at, data_mode, stations, train_end, test_end, origins, metrics, spike_day, daily, note
+    `select id, created_at, data_mode, stations, train_end, test_end, origins, metrics, spike_day, daily, replays, note
        from backtests where ward_id=$1 and kind=$2 order by created_at desc limit 1`, [await ward(), kind]);
   return r[0] ? { ...r[0], created_at: iso(r[0].created_at), train_end: iso(r[0].train_end), test_end: iso(r[0].test_end) } : null;
 }
@@ -449,6 +561,15 @@ export async function getCandidates(limit = 8): Promise<{ unmatched: Candidate[]
     matched: [...new Set(rows.filter((r) => r.site_id).map((r) => r.site_id as string))].sort(),
     total: rows.length,
   };
+}
+
+// How the latest Sentinel-2 discovery run scored against its reference (F2, migration 0028).
+export async function getDiscoveryScore(): Promise<DiscoveryScore | null> {
+  const r = await q<DiscoveryScore>(
+    `select ran_at, scene_before, scene_after, reference, candidates, near_osm, near_confirmed, rejected, unchecked, osm_sites,
+            osm_found, precision, recall
+       from discovery_runs where ward_id=$1 order by ran_at desc, id desc limit 1`, [await ward()]);
+  return r[0] ? { ...r[0], ran_at: iso(r[0].ran_at) } : null;
 }
 
 export interface DataCheck {
@@ -479,21 +600,21 @@ export interface Verification {
   during: number | null; baseline: number | null; change_pct: number | null; days: number;
   verdict: "drop" | "no_drop" | "insufficient"; note: string | null;
 }
-export interface FixMemory { action: string; n: number; mean_change_pct: number; drops: number }
-
-// Verify (F12, issue #33): recent checks of whether PM10 fell after an action, and the average per action.
-export async function getVerifications(limit = 12): Promise<{ recent: Verification[]; memory: FixMemory[] }> {
+// Verify (F12, issue #33): recent checks of whether PM10 fell after an action; and every dust-cutting fix the agent
+// sent in the ward, with its case's top cause (as it stood when checked, else now) and its check, for fixes per cause.
+export async function getVerifications(limit = 12): Promise<{ recent: Verification[]; fixes: FixRow[] }> {
   const recent = await q<Verification>(
     `select v.id, v.site_id, s.name as site_name, v.action, st.name as station, v.window_start, v.during, v.baseline,
             v.change_pct, v.days, v.verdict, v.note
        from verifications v join sites s on s.id = v.site_id left join stations st on st.id = v.station_id
       where s.ward_id=$1 order by v.checked_at desc, v.id desc limit $2`, [await ward(), limit]);
-  const memory = await q<FixMemory>(
-    `select v.action, count(*)::int as n, round(avg(v.change_pct)::numeric, 1)::float as mean_change_pct,
-            count(*) filter (where v.verdict = 'drop')::int as drops
-       from verifications v join sites s on s.id = v.site_id
-      where s.ward_id=$1 and v.verdict <> 'insufficient' group by v.action order by mean_change_pct`, [await ward()]);
-  return { recent: recent.map((r) => ({ ...r, window_start: iso(r.window_start) })), memory };
+  const fixes = await q<FixRow>(
+    `select a.action, coalesce(v.cause, c.hypotheses->0->>0) as cause, v.verdict, v.change_pct::float as change_pct
+       from case_actions a join cases c on c.id = a.case_id join sites s on s.id = c.site_id
+       left join verifications v on v.action_id = a.id
+      where s.ward_id=$1 and a.phase='final' and a.action = any($2) and a.status in ('done', 'sent', 'approved')`,
+    [await ward(), FIX_ACTIONS]);
+  return { recent: recent.map((r) => ({ ...r, window_start: iso(r.window_start) })), fixes };
 }
 
 export interface WeeklyData {

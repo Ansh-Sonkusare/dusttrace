@@ -8,11 +8,15 @@
   osm-housing  estimated housing exposure: Census 2011 people over OSM residential land (needs network)
   ingest    load weather + readings (--mode auto|live|synthetic, --days N)
   run       train, forecast 72 h (and P(24 h mean > 100) for days 1-3), 48 h of plumes and Safe-Work Windows
-  backtest  replay the last N days with only past data visible (--days N; --compare-inputs tries each new input)
-  discover  Sentinel-2 change detection: possible unregistered sites (needs network)
+  backtest  replay the last N days with only past data visible, and each day measured above 100 against the
+            forecast issued 24-48 h before it (--days N; --compare-inputs tries each new input)
+  discover  Sentinel-2 change detection: possible unregistered sites, and the run's precision and recall against
+            OSM construction areas and officers' verdicts (needs network)
   replay-outage  verify the CAMS fill: hide 4 days before each forecast and score it (--days N)
   verify    data check: how much of the latest run is real; stores data_checks
   replay-rules  the evidence rules (D1, D6-D10) as of a past hour (--as-of), data up to it only; writes nothing
+  case-file <id>  one case in the PRD's shape (JSON), with its state history; id as 142 or DT-KE-0142
+  label-photos  label every unlabelled resident photo, in every ward, with the photo model (needs the vision extra)
   all       init-db, seed, ingest, run
 
 Offline demo kit (docs/demo.md):
@@ -32,7 +36,7 @@ import sys
 
 import pandas as pd
 
-from . import db, offline, pipeline
+from . import casefile, db, offline, photos, pipeline
 from .config import REPO_ROOT, WARDS, load_seed, load_settings
 
 
@@ -60,8 +64,11 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("run")
     sub.add_parser("discover")
     sub.add_parser("verify")
+    sub.add_parser("label-photos")
     rr = sub.add_parser("replay-rules")
     rr.add_argument("--as-of", required=True, help="UTC hour, e.g. 2026-10-07T14:00Z; nothing after it is visible")
+    cf = sub.add_parser("case-file", help="one case in the PRD's shape, as JSON")
+    cf.add_argument("case_id", help="142 or DT-KE-0142")
     ro = sub.add_parser("replay-outage")
     ro.add_argument("--days", type=int, default=30)
     bt = sub.add_parser("backtest")
@@ -89,7 +96,7 @@ def main(argv: list[str] | None = None) -> int:
         out = args.out or REPO_ROOT / "offline" / f"dusttrace-{stamp}.dump"
         took = offline.snapshot(settings.database_url, out)
         print(f"snapshot: {took['file']} ({took['bytes'] / 1e6:.1f} MB) from Postgres {took['server_version']}; "
-              f"latest runs {json.dumps(took['latest_runs'])}")
+              f"latest runs {json.dumps(took['latest_runs'])}; hashes blanked in {json.dumps(took['rows_blanked'])}")
         return 0
     if args.cmd == "restore":
         got = offline.restore(args.file, args.into)
@@ -141,6 +148,15 @@ def main(argv: list[str] | None = None) -> int:
             as_of = pd.Timestamp(args.as_of)
             as_of = (as_of.tz_localize("UTC") if as_of.tzinfo is None else as_of.tz_convert("UTC")).floor("h")
             print(json.dumps(pipeline.replay_rules(conn, settings, as_of), indent=2, default=str, ensure_ascii=False))
+        if args.cmd == "case-file":
+            case_id = casefile.parse_id(args.case_id)
+            doc = casefile.export(conn, case_id) if case_id is not None else None
+            if doc is None:
+                print(f"No case {args.case_id}.", file=sys.stderr)
+                return 1
+            print(json.dumps(doc, indent=2, ensure_ascii=False))
+        if args.cmd == "label-photos":
+            print("photos:", json.dumps(photos.label_photos(conn)))
         if args.cmd == "discover":
             print("discover:", json.dumps(pipeline.discover_sites(conn, settings), indent=2, default=str))
         if args.cmd == "backtest":

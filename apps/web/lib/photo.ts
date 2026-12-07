@@ -1,6 +1,6 @@
-// Residents' photos (PRD F2). The page shrinks a photo before upload; the server checks the bytes really
-// are a JPEG and drops every metadata segment (EXIF with its GPS, XMP, IPTC, comments), whatever sent it.
-// Pure, so it's unit-tested.
+// Residents' photos (PRD F2), photos sites send for a photo request (F12) and officers' photos. The page shrinks a
+// photo before upload (lib/shrink.ts); the server checks the bytes really are a JPEG and drops every metadata segment
+// (EXIF with its GPS, XMP, IPTC, comments), whatever sent it. Pure, so it's unit-tested.
 
 import type { Parsed } from "./officer";
 

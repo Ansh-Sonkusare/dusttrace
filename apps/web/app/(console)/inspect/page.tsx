@@ -1,11 +1,12 @@
 import Link from "next/link";
 import TopBar from "@/components/TopBar";
 import NoRun from "@/components/Empty";
-import { getCandidates, getLatestRun, getRanking, getReportedPlaces, getWard } from "@/lib/queries";
+import { getCandidates, getDiscoveryScore, getLatestRun, getRanking, getReportedPlaces, getWard } from "@/lib/queries";
 import { decideCandidate, decidePlace } from "@/lib/actions";
 import { dayShort, hhmm } from "@/lib/format";
 import { PLACE_DAYS, PLACE_RADIUS_M } from "@/lib/places";
 import { REPORT_KINDS } from "@/lib/report";
+import { scoreText } from "@/lib/satellite";
 import { sourceLabel, siteLabel } from "@/lib/sites";
 
 export const dynamic = "force-dynamic";
@@ -27,8 +28,9 @@ const PARTS = [
 export default async function InspectPage() {
   const [ward, run] = await Promise.all([getWard(), getLatestRun()]);
   if (!ward || !run) return (<><TopBar ward={ward} run={run} /><main className="view"><NoRun /></main></>);
-  const [rows, sat, places] = await Promise.all([getRanking(run.id), getCandidates(), getReportedPlaces()]);
+  const [rows, sat, places, score] = await Promise.all([getRanking(run.id), getCandidates(), getReportedPlaces(), getDiscoveryScore()]);
   const max = Math.max(1, ...rows.map((r) => r.score));
+  const scored = score && scoreText(score);
 
   return (
     <>
@@ -36,7 +38,7 @@ export default async function InspectPage() {
       <main className="view">
         <div>
           <h1>Inspect today</h1>
-          <p className="lede">Sites ranked for a visit. The score adds up where the wind carries dust toward the stations in the next 24 hours, how far each site&apos;s own monitor can be trusted, whether it has one at all, citizen reports and past violations. Each site shows its two biggest reasons.</p>
+          <p className="lede">Sites ranked for a visit. The score adds up where the wind carries dust toward the stations in the next 24 hours, how far each site&apos;s own monitor can be trusted, whether it has one at all, citizen reports and past violations. Each site shows its two biggest reasons. The Dust Score from the last run then sets the order: below 40 goes to the top of the list, and 80 or more earns fewer routine visits, so the site goes below those without a good score.</p>
         </div>
         <section className="panel">
           <div className="pb">
@@ -51,6 +53,7 @@ export default async function InspectPage() {
                           <b className="tab">{r.rank}</b>
                           <b>{siteLabel(r.site_id, r.name)}</b>
                           {sourceLabel(r) && <span className="pill">{sourceLabel(r)}</span>}
+                          {r.incentive && <span className={`pill tab ${r.incentive === "top" ? "avoid" : "go"}`}>{`Dust Score ${Math.round(r.dust_score! * 10) / 10}: ${r.incentive === "top" ? "inspect first" : "fewer routine visits"}`}</span>}
                           <span className="tab" style={{ marginLeft: "auto" }}>{Math.round(r.score)} {Math.round(r.score) === 1 ? "point" : "points"}</span>
                         </div>
                         <div className="meter" aria-hidden="true">
@@ -106,10 +109,22 @@ export default async function InspectPage() {
             )}
           </div>
         </section>
-        {sat.total > 0 && (
+        {(sat.total > 0 || score) && (
           <section className="panel">
-            <div className="ph"><h2>Found from satellite</h2><span className="meta">Sentinel-2, {sceneMonth(sat.unmatched[0]?.scene_before)} vs {sceneMonth(sat.unmatched[0]?.scene_after)}</span></div>
-            <div className="pb">
+            <div className="ph"><h2>Found from satellite</h2><span className="meta">Sentinel-2, {sceneMonth(score?.scene_before ?? sat.unmatched[0]?.scene_before)} vs {sceneMonth(score?.scene_after ?? sat.unmatched[0]?.scene_after)}</span></div>
+            {score && scored && (
+              <div className="pb" aria-label="How well the satellite finds sites">
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 16, alignItems: "start" }}>
+                  <div className="stat" style={{ padding: 0 }}><span className="v">{scored.precision}</span><span className="d"><b>Precision.</b> {scored.precisionWhy}</span></div>
+                  <div className="stat" style={{ padding: 0 }}><span className="v">{scored.recall}</span><span className="d"><b>Recall.</b> {scored.recallWhy}</span></div>
+                </div>
+                {scored.weak && <div className="banner" style={{ marginTop: 14 }}>{scored.weak}</div>}
+                <p className="small muted" style={{ margin: "12px 0 0" }}>
+                  Measured on {dayShort(score.ran_at)} against {score.reference} Officers&apos; verdicts below count from the next discovery run.
+                </p>
+              </div>
+            )}
+            {sat.total > 0 && <div className="pb">
               <p className="small muted" style={{ marginTop: 0 }}>
                 Ground that turned from green to bare soil over the year. {sat.matched.length > 0 && <>Near known sites {sat.matched.join(", ")}, which confirms they are active (a second signal for the agent). </>}
                 The largest patches not on the site list are below. They are unverified: some will be roads, fields drying out or finished buildings, so look before acting. Confirming one adds it to the site list; the next run gives it Safe-Work Windows.
@@ -133,7 +148,7 @@ export default async function InspectPage() {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </div>}
           </section>
         )}
       </main>

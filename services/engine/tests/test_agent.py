@@ -298,3 +298,94 @@ def test_d1_a_missing_monitor_says_nothing_about_what_caused_the_dust():
     assert "station attribution" in acts["REQUEST_SPOT_CHECK"].reason
     d = agent.decide(ctx(site_id="D", has_sensor=False, has_relay=False, trust=None, exceedances_7d=3, citizen_reports=1))
     assert "ISSUE_NOTICE" in actions(d)
+
+
+# Issue #72: photo requests an officer answers, trigger details for the case file, and the state as it stands.
+def test_a_site_photo_the_officer_found_shows_a_problem_is_a_second_line_of_evidence():
+    d = agent.decide(ctx(exceedances_7d=3, exceedance_days=DAYS, site_photo="problem"))
+    assert "site photo" in d.signals
+    acts = actions(d)
+    assert acts["ISSUE_NOTICE"].status == "proposed" and "REQUEST_SITE_PHOTO" not in acts
+    assert d.state == "APPROVAL_ROUTING" and "photo" in d.what_changed and "dust problem" in d.what_changed
+
+
+def test_a_site_photo_showing_the_site_in_order_holds_enforcement_back_and_asks_nothing_more():
+    d = agent.decide(ctx(exceedances_7d=3, exceedance_days=DAYS, site_photo="in_order"))
+    assert "site photo" not in d.signals
+    acts = actions(d)
+    assert not {"ISSUE_NOTICE", "REQUEST_SITE_PHOTO", "REQUEST_SPOT_CHECK"} & set(acts)
+    assert d.state == "VERIFYING" and "in order" in d.what_changed
+
+
+def test_d7_a_photo_marked_not_received_escalates_without_waiting_for_its_deadline():
+    later = NOW + pd.Timedelta(hours=2)
+    d = agent.decide(ctx(exceedances_7d=3, pending_requests=[{"action": "REQUEST_SITE_PHOTO", "deadline": later, "received": False}]))
+    assert d.expired == ["REQUEST_SITE_PHOTO"] and actions(d)["ADD_TO_INSPECTION"].rule == "D7"
+    assert "not received" in actions(d)["ADD_TO_INSPECTION"].reason
+    assert "not received" in d.what_changed and "none was assumed" in d.what_changed
+    waiting = agent.decide(ctx(exceedances_7d=3, pending_requests=[{"action": "REQUEST_SITE_PHOTO", "deadline": later, "received": None}]))
+    assert waiting.expired == [] and "ADD_TO_INSPECTION" not in actions(waiting)  # no reply yet, deadline ahead
+
+
+def test_every_trigger_comes_with_its_detail():
+    d = agent.decide(ctx(trust=30.0, spike_hours=SPIKE, spike_receptors=["St. Xavier's School"], spike_p=0.78,
+                         sensitive_avoid=[(SPIKE[0], "Nanavati Hospital")], sensor_hot_hours=2, citizen_reports=2,
+                         exceedances_7d=3, exceedance_days=DAYS, sensitive_node_hot=True, receptor_node_hot=True,
+                         satellite_active=True, dry_windy_hours=SPIKE,
+                         pending_requests=[{"action": "REQUEST_SITE_PHOTO", "deadline": NOW - pd.Timedelta(hours=1)}]))
+    assert set(d.trigger_detail) == set(d.triggers) and len(d.triggers) >= 10 and all(d.trigger_detail.values())
+    spike = d.trigger_detail["forecast_spike"]
+    assert "0.78" in spike and "07:00" in spike and "St. Xavier's School" in spike
+    assert "Nanavati Hospital" in d.trigger_detail["receptor_downwind"]
+    assert "30/100" in d.trigger_detail["sensor_audit"] and "3 days" in d.trigger_detail["repeat_exceedance"]
+    assert "REQUEST_SITE_PHOTO" in d.trigger_detail["evidence_overdue"]
+
+
+def test_the_resting_state_follows_the_actions_as_they_stand():
+    assert agent.settle(["done", "requested", "proposed"])[0] == "APPROVAL_ROUTING"
+    assert agent.settle(["done", "sent", "requested"])[0] == "AWAITING_EVIDENCE"
+    state, why = agent.settle(["done", "approved", "declined", "answered", "expired"])
+    assert state == "VERIFYING" and why
+
+
+# Issue #74: the photo model's label on a resident's photo informs the cause; it never decides enforcement.
+# The agent only ever sees labels on reports an officer verified (db.site_signals).
+DEBRIS_PHOTO = [("uncovered_debris", 0.86)]
+
+
+def test_a_verified_photo_confidently_labelled_uncovered_debris_raises_that_cause_and_orders_a_cover():
+    without = agent.decide(ctx(activity="structure", citizen_reports=1))
+    d = agent.decide(ctx(activity="structure", citizen_reports=1, photo_labels=DEBRIS_PHOTO))
+    assert dict(d.hypotheses)["uncovered_debris"] > dict(without.hypotheses)["uncovered_debris"]
+    assert top(without) != "uncovered_debris" and top(d) == "uncovered_debris"
+    cover = actions(d)["ORDER_COVER_DEBRIS"]
+    assert (cover.route, cover.rule, cover.deadline) == ("site", "F10", NOW + pd.Timedelta(hours=2))
+    assert "photo" in cover.reason and "86%" in cover.reason
+    assert "ORDER_COVER_DEBRIS" not in actions(without)
+
+
+def test_a_photo_of_a_loaded_truck_points_to_track_out():
+    d = agent.decide(ctx(activity="excavation", citizen_reports=1, photo_labels=[("uncovered_truck", 0.93)]))
+    assert top(d) == "truck_trackout" and "photo" in actions(d)["ORDER_WHEEL_WASH"].reason
+
+
+def test_an_unsure_label_or_one_that_names_no_cause_changes_nothing():
+    base = agent.decide(ctx(activity="structure", citizen_reports=1))
+    for labels in ([("uncovered_debris", 0.55)], [("no_barricade", 0.97)], [("unclear", 0.99)]):
+        d = agent.decide(ctx(activity="structure", citizen_reports=1, photo_labels=labels))
+        assert d.hypotheses == base.hypotheses and actions(d).keys() == actions(base).keys(), labels
+
+
+def test_a_photo_label_is_never_a_d1_signal():
+    # Alone with its report, the label gets the site a fix to make, never enforcement.
+    d = agent.decide(ctx(activity="structure", citizen_reports=1, photo_labels=DEBRIS_PHOTO))
+    assert d.signals == ["citizen reports"] and not {a.action for a in d.final} & agent.ENFORCEMENT_FROM_CAUSE
+    # A label never stands in for the second signal D1 waits for, however sure the model is.
+    for one in ({"exceedances_7d": 3, "exceedance_days": DAYS}, {"site_id": "D", "has_sensor": False, "trust": None},
+                {"satellite_active": True, "has_sensor": False, "sensor_known": False, "trust": None}):
+        without = agent.decide(ctx(**one))
+        d = agent.decide(ctx(**one, photo_labels=[("uncovered_debris", 0.99)]))
+        assert d.signals == without.signals, one
+        assert {a.action for a in d.final} & agent.ENFORCEMENT_FROM_CAUSE == \
+               {a.action for a in without.final} & agent.ENFORCEMENT_FROM_CAUSE, one
+    assert "ISSUE_NOTICE" not in actions(agent.decide(ctx(exceedances_7d=3, exceedance_days=DAYS, photo_labels=DEBRIS_PHOTO)))

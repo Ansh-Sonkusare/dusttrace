@@ -1,11 +1,13 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { canAnswerPhoto, parsePhotoReply } from "./cases";
 import { q } from "./db";
-import { parseOutcome } from "./officer";
+import { cleanJpeg, type Jpeg } from "./photo";
+import { parseMark } from "./photoLabel";
 import { planSecret, verifySite } from "./plan";
 import { getReportedPlaces } from "./queries";
-import { parseReview } from "./report";
+import { parseReview, REPORT_ERROR } from "./report";
 import { candidateSite, parseCandidateVerdict, placeSite } from "./sites";
 
 // An officer approves or declines an action the policy engine proposed (route L1 or L2).
@@ -22,24 +24,37 @@ export async function decideAction(form: FormData): Promise<void> {
   revalidatePath("/cases");
 }
 
-// An officer logs what they found at a site. It links to the site's open case and answers any spot
-// check the agent asked for, so D7 won't escalate it. The engine reads outcomes on its next run.
-export async function logOutcome(form: FormData): Promise<void> {
-  const parsed = parseOutcome(form);
-  if (!parsed.ok) return;
-  const { site_id, outcome, note } = parsed.value;
-  await q(
-    `insert into inspections (site_id, case_id, outcome, note, officer)
-     values ($1, (select id from cases where site_id=$1 and closed_at is null), $2, nullif($3, ''), 'ward officer')`,
-    [site_id, outcome, note],
-  );
-  await q(
-    `update case_actions set status='answered' where status='requested' and action='REQUEST_SPOT_CHECK'
-        and case_id = (select id from cases where site_id=$1 and closed_at is null)`,
-    [site_id],
-  );
-  revalidatePath("/officer");
+// An officer records a site's reply to a photo request (D1): received, with the photo itself (shrunk in the browser
+// and stripped here, as residents' photos are) and what it shows, or not received. Nothing is assumed: a received
+// reply needs the photo, and not received escalates under D7 on the next run. A request is answered once, while it
+// still waits (the engine expires it at the first run after its deadline). Returns an error to show, or null.
+export async function answerPhotoRequest(form: FormData): Promise<string | null> {
+  const parsed = parsePhotoReply(form);
+  if (!parsed.ok) return parsed.error;
+  const { id, reply } = parsed.value;
+  const [request] = await q<{ action: string; phase: string; status: string; replied: boolean }>(
+    `select a.action, a.phase, a.status, exists (select 1 from evidence_replies r where r.action_id = a.id) as replied
+       from case_actions a where a.id = $1`, [id]);
+  const refused = canAnswerPhoto(request);
+  if (refused) return refused;
+  let photo: Jpeg | null = null;
+  if (reply !== "not_received") {
+    const file = form.get("photo");
+    if (!(file instanceof File) || file.size === 0) return "Attach the photo the site sent.";
+    const checked = cleanJpeg(new Uint8Array(await file.arrayBuffer()));
+    if (!checked.ok) return REPORT_ERROR[checked.error];
+    photo = checked.value;
+  }
+  const rows = await q<{ action_id: string }>(
+    `with a as (update case_actions a set status = case when $2 then 'answered' else a.status end
+                 where a.id = $1 and a.action = 'REQUEST_SITE_PHOTO' and a.phase = 'final' and a.status = 'requested'
+                   and not exists (select 1 from evidence_replies r where r.action_id = a.id) returning a.id)
+     insert into evidence_replies (action_id, received, finding, jpeg, width, height, answered_by)
+     select id, $2, $3, $4, $5, $6, 'ward officer' from a returning action_id`,
+    [id, photo !== null, photo ? reply : null, photo ? Buffer.from(photo.bytes) : null, photo?.width ?? null, photo?.height ?? null]);
+  if (!rows.length) return "This request was already answered, or it has expired.";
   revalidatePath("/cases");
+  return null;
 }
 
 // A site manager accepts today's plan from their signed link. The token is checked again here.
@@ -85,13 +100,35 @@ export async function decideCandidate(form: FormData): Promise<void> {
 }
 
 // An officer verifies or rejects a resident's report. On the next run a verified report counts toward its
-// site's Dust Score, and a rejected one stops counting toward the inspection priority.
+// site's Dust Score, and a rejected one stops counting toward the inspection priority. The officer may also
+// mark the photo model's label right or wrong.
 export async function reviewReport(form: FormData): Promise<void> {
   const parsed = parseReview(form);
-  if (!parsed.ok) return;
+  const mark = parseMark(form);
+  if (!parsed.ok || !mark.ok) return;
   await q("update citizen_reports set status=$2, reviewed_at=now() where id=$1 and status='new'", [parsed.value.id, parsed.value.verdict]);
+  if (mark.value) await saveMark(mark.value);
   revalidatePath("/resident-reports");
   revalidatePath("/inspect");
+}
+
+// A mark on a label from a report already checked (the model may have labelled it after the check).
+export async function markLabel(form: FormData): Promise<void> {
+  const mark = parseMark(form);
+  if (!mark.ok || !mark.value) return;
+  await saveMark(mark.value);
+  revalidatePath("/resident-reports");
+}
+
+// One mark per photo, the first stands. It keeps the label, model and confidence the officer judged, and only
+// if that is still the label the officer was shown.
+async function saveMark(m: { id: number; label: string; correct: boolean }): Promise<void> {
+  await q(
+    `insert into photo_label_marks (report_id, label, label_model, label_confidence, correct)
+     select report_id, label, label_model, label_confidence, $3 from report_photos where report_id=$1 and label=$2
+     on conflict (report_id) do nothing`,
+    [m.id, m.label, m.correct],
+  );
 }
 
 // An officer confirms a place residents reported (F2) into a real site, as with a satellite candidate, or

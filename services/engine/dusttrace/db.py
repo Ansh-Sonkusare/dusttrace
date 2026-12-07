@@ -12,6 +12,7 @@ from pathlib import Path
 import pandas as pd
 import psycopg
 
+from .agent import settle
 from .config import REPO_ROOT
 
 MIGRATIONS = REPO_ROOT / "supabase" / "migrations"
@@ -145,6 +146,24 @@ def hot_node_sites(conn, ward_id: str, now, hours: int = 6, threshold: float = 1
                         (ward_id, (now - pd.Timedelta(hours=hours)).to_pydatetime(), now.to_pydatetime(), threshold,
                          kinds, kinds)).fetchall()
     return {r[0] for r in rows}
+
+
+NODE_HOUR_MINUTES = 45  # a node sends a reading a minute; like the usual 75% rule for an hourly mean, 45 of 60
+
+
+def school_node_hours(conn, ward_id: str, now) -> list[dict]:
+    """Each active DustTrace Node at a school or hospital with its PM10 in the last complete hour before `now`, when at
+    least NODE_HOUR_MINUTES of its minute readings arrived: the hour still running, or a few readings, can't stand for
+    the hour. The place is its receptor, else the node."""
+    rows = conn.execute("""select n.id, n.name, coalesce(r.name, n.name), n.host_kind, h.ts, h.pm10
+                             from nodes n join node_hourly h on h.node_id = n.id
+                             left join receptors r on r.id = n.receptor_id
+                            where n.ward_id=%s and n.active and n.host_kind in ('school', 'hospital')
+                              and h.ts = %s and h.minutes >= %s
+                            order by n.id""",
+                        (ward_id, (now - pd.Timedelta(hours=1)).to_pydatetime(), NODE_HOUR_MINUTES)).fetchall()
+    return [{"node_id": r[0], "name": r[1], "place": r[2], "host_kind": r[3], "ts": pd.Timestamp(r[4]), "pm10": float(r[5])}
+            for r in rows]
 
 
 def upsert_station(conn, s: dict, ward_id: str) -> None:
@@ -400,8 +419,9 @@ def write_audits(conn, run_id: int, results) -> None:
 def site_signals(conn, ward_id: str, now=None) -> dict:
     """Per site: citizen reports in 7 days (not rejected) and verified ones in 30 days; confirmed
     violations in 30 and 90 days, whether an officer confirmed one in the last 7 days, and whether an
-    officer approved a D10 referral in the last 7 days. As of `now` (default: the database clock);
-    nothing after it counts."""
+    officer approved a D10 referral in the last 7 days; the photo model's (label, confidence) on the photos of
+    reports from the last 7 days that an officer verified, unless an officer marked the label wrong (issue #74).
+    As of `now` (default: the database clock); nothing after it counts."""
     rows = conn.execute("""with t as (select coalesce(%s::timestamptz, now()) as now)
         select s.id,
             (select count(*) from inspections i where i.site_id=s.id and i.outcome='violation' and i.at > t.now - interval '30 days' and i.at <= t.now),
@@ -413,11 +433,17 @@ def site_signals(conn, ward_id: str, now=None) -> dict:
                       and k.found_at > t.now - interval '120 days' and k.found_at <= t.now),
             exists (select 1 from case_actions a join cases c on c.id = a.case_id where c.site_id=s.id
                       and a.action='REFER_NON_CONSTRUCTION' and a.status='approved'
-                      and a.decided_at > t.now - interval '7 days' and a.decided_at <= t.now)
+                      and a.decided_at > t.now - interval '7 days' and a.decided_at <= t.now),
+            (select coalesce(json_agg(json_build_array(p.label, p.label_confidence) order by c.id), '[]')
+               from citizen_reports c join report_photos p on p.report_id = c.id
+              where c.site_id=s.id and c.status = 'verified' and coalesce(c.reviewed_at, c.at) <= t.now
+                and c.at > t.now - interval '7 days' and c.at <= t.now and p.label is not null and p.labelled_at <= t.now
+                and not exists (select 1 from photo_label_marks m where m.report_id = c.id and not m.correct
+                                  and m.marked_at <= t.now))
           from sites s, t where s.ward_id=%s""", (now.to_pydatetime() if now is not None else None, ward_id)).fetchall()
     return {r[0]: {"reports": int(r[4]), "verified_reports": int(r[5]), "violations": int(r[1]),
                    "violations_90d": int(r[3]), "confirmed_violation": r[2] > 0, "satellite": bool(r[6]),
-                   "referred": bool(r[7])} for r in rows}
+                   "referred": bool(r[7]), "photo_labels": [(lab, float(conf)) for lab, conf in r[8]]} for r in rows}
 
 
 def ignored_windows(conn, ward_id: str, now, days: int = 7) -> dict:
@@ -455,17 +481,59 @@ def ignored_windows(conn, ward_id: str, now, days: int = 7) -> dict:
 def write_ranking(conn, run_id: int, ranked) -> None:
     with conn.cursor() as cur:
         cur.executemany(
-            """insert into inspection_rank (run_id, site_id, rank, score, components, reasons)
-               values (%s,%s,%s,%s,%s,%s)""",
-            [(run_id, r.site_id, r.rank, r.score, json.dumps(r.components), r.reasons) for r in ranked],
+            """insert into inspection_rank (run_id, site_id, rank, score, components, reasons, dust_score, incentive)
+               values (%s,%s,%s,%s,%s,%s,%s,%s)""",
+            [(run_id, r.site_id, r.rank, r.score, json.dumps(r.components), r.reasons, r.dust_score, r.incentive)
+             for r in ranked],
+        )
+
+
+def latest_dust_scores(conn, ward_id: str) -> dict:
+    """Each site's most recently stored Dust Score. A run scores its sites after ranking them, so its
+    ranking reads the scores of earlier runs; before the first scored run there are none."""
+    rows = conn.execute("""select distinct on (d.site_id) d.site_id, d.score from dust_scores d
+                             join sites s on s.id = d.site_id where s.ward_id=%s
+                            order by d.site_id, d.run_id desc""", (ward_id,)).fetchall()
+    return {r[0]: float(r[1]) for r in rows}
+
+
+def write_trajectories(conn, run_id: int, lines) -> None:
+    """Each station's back-trajectory per hour (attribution.Trajectory), from the station back upwind."""
+    with conn.cursor() as cur:
+        cur.executemany(
+            """insert into back_trajectories (run_id, station_id, ts, p_exceed, geom, sites)
+               values (%s,%s,%s,%s, st_setsrid(st_geomfromgeojson(%s), 4326), %s)""",
+            [(run_id, t.station_id, t.ts.to_pydatetime(), round(t.p_exceed, 4),  # real can't hold 1e-60
+              json.dumps({"type": "LineString", "coordinates": [[round(lon, 6), round(lat, 6)] for lat, lon in t.path]}),
+              json.dumps(t.passes)) for t in lines if len(t.path) >= 2],
         )
 
 
 def pending_requests(conn, site_id: str) -> list[dict]:
-    rows = conn.execute("""select a.action, a.deadline from case_actions a join cases c on c.id = a.case_id
+    """Evidence requests on the site's open case still waiting; `received` is False once an officer marked the
+    reply not received (D7 then escalates), None while nobody has said."""
+    rows = conn.execute("""select a.action, a.deadline, r.received from case_actions a join cases c on c.id = a.case_id
+                             left join evidence_replies r on r.action_id = a.id
                             where c.site_id=%s and c.closed_at is null and a.phase='final'
                               and a.status='requested' and a.deadline is not null""", (site_id,)).fetchall()
-    return [{"action": r[0], "deadline": r[1]} for r in rows]
+    return [{"action": r[0], "deadline": r[1], "received": r[2]} for r in rows]
+
+
+def site_photo(conn, site_id: str) -> str | None:
+    """What the latest photo the site sent for its open case shows, as the officer read it: problem or in_order."""
+    row = conn.execute("""select r.finding from evidence_replies r join case_actions a on a.id = r.action_id
+                            join cases c on c.id = a.case_id
+                           where c.site_id=%s and c.closed_at is null and r.received
+                           order by r.answered_at desc limit 1""", (site_id,)).fetchone()
+    return row[0] if row else None
+
+
+def record_state(conn, case_id: int, state: str, reason: str | None, run_id: int | None) -> None:
+    """Append to the case's state history when its state changes."""
+    conn.execute("""insert into case_states (case_id, state, run_id, reason)
+                    select %s, %s, %s, %s where %s is distinct from (
+                      select s.state from case_states s where s.case_id = %s order by s.at desc, s.id desc limit 1)""",
+                 (case_id, state, run_id, reason, state, case_id))
 
 
 def write_actions(conn, case_id: int, phase: str, acts) -> None:
@@ -481,37 +549,46 @@ def write_actions(conn, case_id: int, phase: str, acts) -> None:
         )
 
 
-def write_case(conn, run_id: int, site_id: str, d) -> int | None:
+def write_case(conn, run_id: int, site_id: str, d, as_of=None) -> int | None:
     """Update the site's open case with this run's decision, or open one; close it when nothing triggers,
     or when the decision closes it (D10 after an approved referral). Existing actions keep their status and
-    deadline, so officer decisions and D7 clocks survive runs.
+    deadline, so officer decisions and D7 clocks survive runs, and the case rests in the state its actions stand
+    in (`agent.settle`). Every change of state goes into the case's history. `as_of` is the engine's clock.
     Returns the open case id, or None when there is no open case."""
     row = conn.execute("select id from cases where site_id=%s and closed_at is null", (site_id,)).fetchone()
     if d is None:
         if row:
+            why = "Nothing triggers in the latest run."
             conn.execute("""update cases set state='DONE', closed_at=now(), updated_at=now(), last_run_id=%s,
-                            stop_reason='Nothing triggers in the latest run.' where id=%s""", (run_id, row[0]))
+                            stop_reason=%s where id=%s""", (run_id, why, row[0]))
+            record_state(conn, row[0], "DONE", why, run_id)
         return None
     if d.state == "DONE" and not row:  # already closed with no action; don't open a case just to close it
         return None
-    vals = (d.state, d.triggers, d.signals, json.dumps(d.hypotheses), d.what_changed, d.stop_reason, run_id)
+    vals = (d.triggers, d.signals, json.dumps(d.hypotheses), d.what_changed, json.dumps(d.trigger_detail),
+            as_of.to_pydatetime() if as_of is not None else None, run_id)
     if row:
         case_id = row[0]
-        conn.execute("""update cases set state=%s, triggers=%s, signals=%s, hypotheses=%s, what_changed=%s,
-                        stop_reason=%s, last_run_id=%s, updated_at=now() where id=%s""", (*vals, case_id))
+        conn.execute("""update cases set triggers=%s, signals=%s, hypotheses=%s, what_changed=%s, trigger_detail=%s,
+                        as_of=%s, last_run_id=%s, updated_at=now() where id=%s""", (*vals, case_id))
     else:
-        case_id = conn.execute("""insert into cases (state, triggers, signals, hypotheses, what_changed, stop_reason,
-                                  last_run_id, opened_run_id, site_id) values (%s,%s,%s,%s,%s,%s,%s,%s,%s)
-                                  returning id""", (*vals, run_id, site_id)).fetchone()[0]
+        case_id = conn.execute("""insert into cases (state, triggers, signals, hypotheses, what_changed, trigger_detail,
+                                  as_of, last_run_id, opened_run_id, site_id) values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                                  returning id""", (d.state, *vals, run_id, site_id)).fetchone()[0]
+        record_state(conn, case_id, "CASE_OPENED", f"Opened on {', '.join(t.replace('_', ' ') for t in d.triggers)}.", run_id)
     write_actions(conn, case_id, "initial", d.initial)
     write_actions(conn, case_id, "final", d.final)
     if d.expired:
         conn.execute("""update case_actions set status='expired' where case_id=%s and status='requested'
                         and action = any(%s)""", (case_id, d.expired))
-    if d.state == "DONE":
-        conn.execute("update cases set closed_at=now() where id=%s", (case_id,))
-        return None
-    return case_id
+    state, stop = d.state, d.stop_reason
+    if state != "DONE":
+        state, stop = settle([r[0] for r in conn.execute(
+            "select status from case_actions where case_id=%s and phase='final'", (case_id,)).fetchall()])
+    conn.execute("""update cases set state=%s, stop_reason=%s, closed_at=case when %s then now() end where id=%s""",
+                 (state, stop, state == "DONE", case_id))
+    record_state(conn, case_id, state, stop, run_id)
+    return None if state == "DONE" else case_id
 
 
 def plans_accepted_today(conn, ward_id: str) -> set[str]:
@@ -523,8 +600,9 @@ def plans_accepted_today(conn, ward_id: str) -> set[str]:
 
 def write_alerts(conn, run_id: int, rows) -> None:
     with conn.cursor() as cur:
-        cur.executemany("insert into alerts (run_id, kind, site_id, case_id, title, action) values (%s,%s,%s,%s,%s,%s)",
-                        [(run_id, a.kind, a.site_id, a.case_id, a.title, a.action) for a in rows])
+        cur.executemany("""insert into alerts (run_id, kind, site_id, case_id, node_id, title, action)
+                           values (%s,%s,%s,%s,%s,%s,%s)""",
+                        [(run_id, a.kind, a.site_id, a.case_id, a.node_id, a.title, a.action) for a in rows])
 
 
 def write_dust_scores(conn, run_id: int, scores: dict) -> None:
@@ -563,6 +641,17 @@ def write_candidates(conn, ward_id: str, before: str, after: str, cands: list[di
         )
     conn.commit()
     return len(cands)
+
+
+def write_discovery_run(conn, ward_id: str, before: str, after: str, reference: str, score: dict) -> None:
+    """How a Sentinel-2 discovery run scored (discover.evaluate) and against what."""
+    conn.execute(
+        """insert into discovery_runs (ward_id, scene_before, scene_after, reference, candidates, near_osm, near_confirmed,
+           rejected, unchecked, osm_sites, osm_found, precision, recall)
+           values (%(ward)s, %(before)s, %(after)s, %(reference)s, %(candidates)s, %(near_osm)s, %(near_confirmed)s,
+                   %(rejected)s, %(unchecked)s, %(osm_sites)s, %(osm_found)s, %(precision)s, %(recall)s)""",
+        {"ward": ward_id, "before": before, "after": after, "reference": reference, **score})
+    conn.commit()
 
 
 def write_cams(conn, df: pd.DataFrame) -> int:

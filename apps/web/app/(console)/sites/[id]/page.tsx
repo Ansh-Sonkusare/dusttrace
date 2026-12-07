@@ -7,10 +7,11 @@ import NoRun from "@/components/Empty";
 import TrustPill from "@/components/TrustPill";
 import { planSecret, signSite } from "@/lib/plan";
 import { calibrationNote } from "@/lib/audit";
-import { getAudits, getDustScores, getExposureAvoided, getLatestRun, getSite, getSiteExposures, getWard, getWindows } from "@/lib/queries";
+import { getAudits, getDustScores, getExposureAvoided, getLatestRun, getSite, getSiteExposures, getSiteInspections, getWard, getWindows } from "@/lib/queries";
+import { OUTCOMES } from "@/lib/officer";
 import { EXPOSURE_DEFINITION, fmtExposure, moveText } from "@/lib/exposure";
 import { spans } from "@/lib/mapHours";
-import { ACTIVITY_LABEL, dayHour, FAULT_LABEL, hhmm, istHour, SCORE_BAND, spanText, STATUS_LABEL, TRUST_TONE } from "@/lib/format";
+import { ACTIVITY_LABEL, dayHour, dayShort, FAULT_LABEL, hhmm, istHour, SCORE_BAND, spanText, STATUS_LABEL, TRUST_TONE } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
@@ -21,7 +22,7 @@ export default async function SitePage({ params }: { params: Promise<{ id: strin
   const [ward, run, site] = await Promise.all([getWard(), getLatestRun(), getSite(id)]);
   if (!site) notFound();
   if (!ward || !run) return (<><TopBar ward={ward} run={run} /><main className="view"><NoRun /></main></>);
-  const [rows, exposures, audits, scores, [ex]] = await Promise.all([getWindows(run.id, id), getSiteExposures(run.id, id), getAudits(run.id, id), getDustScores(run.id, id), getExposureAvoided(run.id, id)]);
+  const [rows, exposures, audits, scores, [ex], inspections] = await Promise.all([getWindows(run.id, id), getSiteExposures(run.id, id), getAudits(run.id, id), getDustScores(run.id, id), getExposureAvoided(run.id, id), getSiteInspections(id)]);
   const audit = audits[0];
   const dust = scores[0];
   const day = rows.filter((r) => { const h = istHour(r.ts); return h >= 8 && h < 20; });
@@ -85,7 +86,7 @@ export default async function SitePage({ params }: { params: Promise<{ id: strin
                 <div className="ph"><h2>Dust Score</h2><span className="meta"><span className={`pill ${SCORE_BAND[dust.band].tone}`}><span className="tab">{Math.round(dust.score)}</span> {SCORE_BAND[dust.band].label}</span></span></div>
                 <div className="pb">
                   <p className="small muted" style={{ marginTop: 0 }}>{SCORE_BAND[dust.band].meaning} Shown to residents on the site board through a QR code.</p>
-                  <p className="small" style={{ marginBottom: 0 }}><a href={`/s/${site.id}`}>Public page</a> · <a href={`/api/qr/${site.id}`} download={`dusttrace-site-${site.id}.svg`}>QR code for the board</a>{planSecret() ? <> · <a href={`/plan/${site.id}?t=${signSite(site.id, planSecret()!)}`}>Site manager&apos;s plan link</a></> : null}</p>
+                  <p className="small" style={{ marginBottom: 0 }}><a href={`/s/${site.id}`}>Public page</a> · <a href={`/api/qr/${site.id}`} download={`dusttrace-site-${site.id}.svg`}>QR code for the board</a> · <a href={`/s/${site.id}/board`}>Board view for a screen at the gate</a>{planSecret() ? <> · <a href={`/plan/${site.id}?t=${signSite(site.id, planSecret()!)}`}>Site manager&apos;s plan link</a></> : null}</p>
                 </div>
               </section>
             )}
@@ -118,6 +119,34 @@ export default async function SitePage({ params }: { params: Promise<{ id: strin
             </section>
           </div>
         </div>
+        <section className="panel">
+          <div className="ph"><h2>Inspections</h2><span className="meta">Logged by officers on <Link href="/officer">Today&apos;s visits</Link></span></div>
+          <div className="pb">
+            {inspections.length === 0 ? <p className="small muted">No inspection logged at this site yet.</p> : (
+              <ul className="list">
+                {inspections.map((x) => (
+                  <li key={x.id} className="item">
+                    <span className="bar" style={{ background: "var(--line-2)" }} />
+                    <div className="report-body">
+                      {x.photo ? (
+                        <a href={`/api/inspection-photos/${x.id}`} target="_blank" rel="noreferrer">
+                          <img src={`/api/inspection-photos/${x.id}`} width={x.photo.width} height={x.photo.height} alt={`Photo taken at inspection ${x.id}`} className="thumb" />
+                        </a>
+                      ) : <div className="thumb none small muted">No photo</div>}
+                      <div>
+                        <div className="hd"><b>{OUTCOMES[x.outcome as keyof typeof OUTCOMES] ?? x.outcome}</b><span>{dayShort(x.at)}, {hhmm(x.at)} IST</span></div>
+                        {x.note && <p>&ldquo;{x.note}&rdquo;</p>}
+                        {x.received_at && new Date(x.received_at).getTime() - new Date(x.at).getTime() > 15 * 60_000 && (
+                          <p className="small muted">Logged with no signal; it reached DustTrace {dayShort(x.received_at)}, {hhmm(x.received_at)} IST.</p>
+                        )}
+                      </div>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </section>
       </main>
     </>
   );

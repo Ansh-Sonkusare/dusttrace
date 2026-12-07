@@ -28,3 +28,6 @@ apps/web/public/offline/
 
 # OS
 .DS_Store
+
+# model files (services/engine photo labels)
+.cache/

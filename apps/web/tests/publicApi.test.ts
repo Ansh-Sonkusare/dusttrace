@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { API_LIMIT, apiRateLimit, publicForecast, publicScores, publicWindows } from "../lib/publicApi";
+import { API_LIMIT, apiRateLimit, publicForecast, publicHours, publicScores, publicWindows } from "../lib/publicApi";
 import { isPublicPath } from "../lib/auth";
 
 const run = { id: 11, issued_at: "2026-10-12T08:00:00.000Z", created_at: "2026-10-12T08:20:00.000Z", data_mode: "filled" as const,
@@ -56,15 +56,36 @@ describe("public API", () => {
       hours: [{ ts: "2026-10-12T09:00:00.000Z", status: "avoid" }] }]);
   });
 
-  it("dust scores keep the score and band only", () => {
-    const s = publicScores([{ site_id: "A", name: "Metro", score: 71.4, band: "fair", parts: { trust: 20 }, notes: ["x"], demo: true }]);
-    expect(s).toEqual([{ site_id: "A", name: "Metro", score: 71, band: "fair", demo: true }]);
+  it("the public site page's window strip gets the hour and status only", () => {
+    const rows = [{ site_id: "osm-way-1", ts: "2026-10-12T09:00:00.000Z", status: "avoid" as const, exposed_people: 900,
+      sensitive_hit: true, reason: "Plume reaches Marol Maternity Home; homes for about 7,440 people" }];
+    expect(publicHours(rows)).toEqual([{ ts: "2026-10-12T09:00:00.000Z", status: "avoid" }]);
+  });
+
+  it("dust scores keep the score, band and position only", () => {
+    const s = publicScores([{ site_id: "A", name: "Metro", score: 71.4, band: "fair", parts: { trust: 20 }, notes: ["x"], demo: true,
+      lat: 19.11, lon: 72.86 }]);
+    expect(s).toEqual([{ site_id: "A", name: "Metro", score: 71, band: "fair", demo: true, lat: 19.11, lon: 72.86 }]);
+  });
+
+  it("the public map's sites carry nothing about receptors, people, notes or reports", () => {
+    const row = { site_id: "osm-way-1", name: "Metro Casting Yard", score: 38.6, band: "poor", demo: false, lat: 19.1, lon: 72.8,
+      notes: ["Its BMC monitor feed is not connected"], components: { reports: 5 }, reason: "Plume reaches Marol Maternity Home",
+      exposed_people: 900, receptor: "Marol Maternity Home", reports: 3, note: "dry cutting", developer: "Acme" };
+    const json = JSON.stringify(publicScores([row]));
+    for (const leak of ["Marol", "900", "dry cutting", "notes", "components", "reports", "exposed", "note", "Acme"]) {
+      expect(json).not.toContain(leak);
+    }
+    expect(JSON.parse(json)).toEqual([{ site_id: "osm-way-1", name: "Metro Casting Yard", score: 39, band: "poor", demo: false, lat: 19.1, lon: 72.8 }]);
   });
 
   it("is rate-limited per hour and is public", () => {
     expect(apiRateLimit(API_LIMIT - 1)).toBe("ok");
     expect(apiRateLimit(API_LIMIT)).toBe("too_many");
     expect(isPublicPath("/api/public/v1/forecast")).toBe(true);
+    expect(isPublicPath("/map")).toBe(true);
+    expect(isPublicPath("/s/A/board")).toBe(true);
+    expect(isPublicPath("/mapx")).toBe(false);
     expect(isPublicPath("/api/run")).toBe(false);
   });
 });

@@ -2,7 +2,7 @@ import type { Run, Ward } from "@/lib/queries";
 import { dayHour } from "@/lib/format";
 import { WARDS } from "@/lib/wards";
 
-const MODE: Record<Run["data_mode"], { cls: string; label: string }> = {
+export const MODE: Record<Run["data_mode"], { cls: string; label: string }> = {
   live: { cls: "go", label: "Live data" },
   filled: { cls: "caution", label: "Real stations, recent hours model-filled" },
   mixed: { cls: "caution", label: "Partly synthetic data" },

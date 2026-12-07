@@ -131,6 +131,7 @@ h1 { font: 600 30px/1.1 var(--f-ui); letter-spacing: -0.025em; margin: 0; }
   .rail .grow, .rail .foot, .mark div { display: none; }
   .stats { grid-template-columns: minmax(0, 1fr); }
   .view { padding: 16px; }
+  .top { position: static; flex-wrap: wrap; gap: 8px 12px; padding: 10px 16px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 
@@ -168,15 +169,48 @@ h1 { font: 600 30px/1.1 var(--f-ui); letter-spacing: -0.025em; margin: 0; }
 @media (max-width: 760px) { .outcome fieldset { grid-template-columns: minmax(0, 1fr); } }
 .outcome .field { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 12px; }
 .outcome .field > span:first-child { flex-basis: 100%; }
-.outcome input[type="file"] { font: 14px var(--f-ui); color: var(--text-2); max-width: 100%; }
-.outcome input[type="file"]::file-selector-button { min-height: 44px; margin-right: 10px; padding: 8px 14px; border: 1px solid var(--line-2); border-radius: var(--r-pill); background: rgba(255, 255, 255, 0.04); color: var(--text); font: 600 13px var(--f-ui); cursor: pointer; }
+.outcome input[type="file"], .reply input[type="file"] { font: 14px var(--f-ui); color: var(--text-2); max-width: 100%; }
+.outcome input[type="file"]::file-selector-button, .reply input[type="file"]::file-selector-button { min-height: 44px; margin-right: 10px; padding: 8px 14px; border: 1px solid var(--line-2); border-radius: var(--r-pill); background: rgba(255, 255, 255, 0.04); color: var(--text); font: 600 13px var(--f-ui); cursor: pointer; }
 .btn:disabled { opacity: 0.6; cursor: progress; }
+.reply { margin-top: 8px; }
+.reply label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+/* The outbox line: how many outcomes wait on the phone; the dust banner while offline */
+.sync { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; padding: 10px 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); font-size: 13.5px; color: var(--text-2); }
+.sync b { color: var(--text); }
+.sync.banner { border-color: var(--dust); background: var(--dust-tint); }
+/* Map of the day's stops: white numbered discs in visiting order, grey once logged; the start is a small square */
+.stop-map { height: 380px; margin: 12px 12px 0; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); background: var(--sunk); }
+.map-key { margin: 0; padding: 8px 18px 14px; }
+.stop-pin, .stop-no { display: inline-grid; place-items: center; border-radius: 50%; background: var(--text); color: var(--ink-black); font-weight: 700; }
+.stop-pin { width: 28px; height: 28px; font-size: 13px; border: 2px solid var(--ink-black); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5); }
+.stop-pin.done { background: var(--text-3); }
+.start-pin { width: 14px; height: 14px; border-radius: 3px; background: var(--ink-black); border: 2px solid var(--text-2); }
+.stop-no { min-width: 26px; height: 26px; margin-right: 4px; font-size: 13px; vertical-align: 1px; }
+.outcomes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.outcomes .btn { min-height: 52px; border-radius: 12px; font-size: 14px; }
+.outcomes .btn:active { border-color: var(--dust); background: var(--dust-tint); }
+.stop .ph { flex-wrap: wrap; }
+.photo-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; margin-bottom: 12px; }
+.photo-row .thumb { width: 96px; height: 72px; }
+.photo-btn { position: relative; display: inline-flex; align-items: center; min-height: 44px; }
+.photo-btn input { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
+.photo-btn:focus-within { outline: 2px solid var(--dust); outline-offset: 2px; }
+.logged { margin: 10px 0 0; color: var(--text); }
+.scroll-x { overflow-x: auto; }
+@media (max-width: 760px) { .stop-map { height: 300px; } .sync { position: sticky; top: 8px; z-index: 5; } }
 
 /* Resident reports in the console: the photo beside what was seen, when and where */
 .report-body { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 14px; align-items: start; }
 .thumb { display: block; width: 168px; height: 126px; object-fit: cover; border-radius: var(--r-small); border: 1px solid var(--line); background: var(--sunk); }
 .thumb.none { display: grid; place-items: center; }
 @media (max-width: 760px) { .report-body { grid-template-columns: minmax(0, 1fr); } .thumb { width: 100%; height: auto; aspect-ratio: 4 / 3; } }
+/* The photo model's label: a neutral pill (never a status colour), its record so far, and the officer's mark */
+.label-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.mark { border: 0; padding: 0; margin: 8px 0 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 16px; font-size: 13px; }
+.mark legend { padding: 0; margin-bottom: 2px; }
+.mark label { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; cursor: pointer; }
+.mark input { accent-color: var(--dust); }
+.decide.inline { align-items: center; flex-wrap: wrap; margin: 0; }
 
 /* Public site page (QR): one column, phone first */
 .public { max-width: 640px; margin: 0 auto; padding: 16px 16px 40px; display: flex; flex-direction: column; gap: 14px; }
@@ -194,6 +228,51 @@ h1 { font: 600 30px/1.1 var(--f-ui); letter-spacing: -0.025em; margin: 0; }
 .hp { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
 .public footer { text-align: center; padding-top: 8px; }
 .btn.big { min-height: 48px; width: 100%; font-size: 15px; }
+/* Dust Score beside PM10 at the nearest station (never the site's own reading) */
+.score-pm { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.score-pm h2 { font: 600 15px/1.2 var(--f-ui); margin: 0 0 10px; color: var(--text-2); }
+.pm-none { font: 400 20px/1.25 var(--f-ui); margin: 0; }
+@media (max-width: 560px) { .score-pm { grid-template-columns: minmax(0, 1fr); } }
+
+/* Public Dust Score map (/map): one marker per scored site, coloured by band; demo sites get a dashed ring */
+.public.wide { max-width: 1100px; }
+.public .wards { align-self: flex-start; }
+.pub-map { height: 520px; margin: 12px; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); }
+.pub-marker { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; border: 2px solid var(--ink-black); background: var(--text-2); color: var(--ink-black); font: 700 13px/1 var(--f-ui); font-variant-numeric: tabular-nums; }
+.pub-marker.go, .dot.go { background: var(--go); }
+.pub-marker.caution, .dot.caution { background: var(--caution); }
+.pub-marker.avoid, .dot.avoid { background: var(--avoid); }
+.pub-marker.demo { outline: 2px dashed var(--text); outline-offset: 1px; }
+.pub-marker:focus-visible { outline: 2px solid var(--dust); outline-offset: 2px; }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; margin: 0; padding: 0 18px 14px; }
+@media (max-width: 640px) { .pub-map { height: 400px; } }
+
+/* Board view (/s/[id]/board): a screen at the site gate, sized to the screen (1920x1080 first) */
+.board { height: 100vh; padding: 3vh 3vw; display: grid; grid-template-rows: auto auto auto 1fr auto; gap: 2vh; overflow: hidden; }
+.board .pub-head svg { width: min(2.4vw, 4.2vh); height: min(2.4vw, 4.2vh); }
+.board .pub-head b { font: 700 min(2vw, 3.6vh)/1 var(--f-ui); }
+.board .pub-head span { font-size: min(1.4vw, 2.6vh); }
+.board h1 { font: 600 min(4.6vw, 8.2vh)/1.05 var(--f-ui); letter-spacing: -0.035em; margin: 0; }
+.board .banner { font-size: min(1.2vw, 2.2vh); }
+.board-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 2vw; min-height: 0; }
+.board-grid .panel { padding: 3vh 2vw; min-height: 0; }
+.board-grid h2 { font: 600 min(1.9vw, 3.4vh)/1.2 var(--f-ui); margin: 0 0 2vh; color: var(--text-2); }
+.board .score-v { font-size: min(11vw, 20vh); letter-spacing: -0.05em; }
+.board .score-v small { font-size: min(2.2vw, 4vh); }
+.board .pm .muted { font-size: min(1.15vw, 2.1vh); }
+.board p, .board .small, .board .pill { font-size: min(1.35vw, 2.5vh); }
+.board .pm-none { font-size: min(3vw, 5.4vh); }
+.board-qr { display: flex; flex-direction: column; align-items: center; justify-content: center; width: min(26vw, 48vh); }
+.board-qr .qr { width: 100%; border-radius: 14px; overflow: hidden; }
+.board-qr .qr svg { display: block; width: 100%; height: auto; }
+.board-qr p { text-align: center; }
+.board footer { font-size: min(1.1vw, 2vh); }
+@media (max-width: 900px) {
+  .board { height: auto; overflow: visible; }
+  .board-grid { grid-template-columns: minmax(0, 1fr); }
+  .board-qr { width: auto; }
+  .board-qr .qr { max-width: 320px; }
+}
 
 /* Weekly report: print cleanly (browser "Save as PDF") */
 @media print {
@@ -204,8 +283,36 @@ h1 { font: 600 30px/1.1 var(--f-ui); letter-spacing: -0.025em; margin: 0; }
   .muted, .meta, .lede { color: #444 !important; }
 }
 
+/* Officer's daily list (/officer/print): one block per stop, prints to A4 for the ward office */
+.visits { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.visit { border: 1px solid var(--line); border-radius: 14px; padding: 12px 16px; background: var(--glass), var(--panel); break-inside: avoid; }
+.visit .hd { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; font-size: 15px; }
+.visit .hd .meta { margin-left: auto; font-size: 12.5px; color: var(--text-3); }
+.visit .why { margin: 6px 0 0; padding-left: 18px; font-size: 13px; color: var(--text-2); }
+.visit p.why { padding-left: 0; }
+.visit .found { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 10px; font-size: 13px; }
+.box { display: inline-block; width: 12px; height: 12px; border: 1.5px solid currentColor; border-radius: 2px; vertical-align: -1px; }
+.visit .write { margin-top: 10px; font-size: 12.5px; color: var(--text-3); }
+.visit .write span { display: block; height: 24px; border-bottom: 1px solid var(--line-2); }
+.sign { margin: 4px 0 0; font-size: 13px; color: var(--text-2); }
+@media print {
+  @page officer-list { size: A4; margin: 12mm; }
+  .sheet { page: officer-list; padding: 0; gap: 8px; }
+  .sheet h1 { font-size: 22px; }
+  .no-print { display: none !important; }
+  .visit { background: #fff; border-color: #bbb; padding: 8px 12px; }
+  .visit .why, .visit .write, .sign { color: #222 !important; }
+  .visit .write span { border-color: #999; }
+}
+
 /* Ward switcher in the top bar */
 .wards { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: var(--r-pill); background: var(--sunk); }
 .wards a { padding: 4px 12px; border-radius: var(--r-pill); color: var(--text-2); font-size: 13px; text-decoration: none; white-space: nowrap; }
 .wards a[aria-current="page"] { background: var(--panel); color: var(--text); font-weight: 600; box-shadow: inset 0 0 0 1px var(--line-2); }
 @media (max-width: 640px) { .wards a { padding: 4px 8px; font-size: 12px; } }
+
+/* Forecast page: the past spike days to replay. The day shown is a white pill with black text, as in the nav. */
+.daypick { display: flex; flex-wrap: wrap; gap: 6px; }
+.daypick a { padding: 4px 11px; border: 1px solid var(--line-2); border-radius: var(--r-pill); color: var(--text-2); font-size: 12.5px; white-space: nowrap; }
+.daypick a:hover { color: var(--text); border-color: var(--text-3); }
+.daypick a[aria-current="page"] { background: var(--text); border-color: var(--text); color: var(--ink-black); font-weight: 600; }

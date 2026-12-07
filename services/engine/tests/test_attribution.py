@@ -26,6 +26,54 @@ def test_back_trajectory_runs_upwind():
     assert lons[0] == STATION["lon"] and all(b > a for a, b in zip(lons, lons[1:]))  # wind from the east: look east
 
 
+def test_a_line_stops_where_the_wind_is_missing():
+    wx = wx_from(90).iloc[:3].copy()
+    wx.loc[wx.index[0], "wind_speed"] = np.nan  # the earliest of the three hours
+    pts = attribution.back_trajectory(STATION["lat"], STATION["lon"], wx)
+    assert len(pts) == 3 and not np.isnan(pts).any()
+
+
+POWAI = {"id": "st2", "name": "Powai station", "lat": 19.12, "lon": 72.905}
+
+
+def test_each_station_gets_a_line_per_hour_that_marks_the_sites_it_passes_when_a_spike_is_likely():
+    wx = wx_from(90, hours=4)  # wind from the east
+    p = p_high(wx)
+    p.iloc[0] = 0.2  # an hour unlikely to spike counts no site
+    sites = [site("up", dlon=0.01), site("side", dlat=0.01), site("down", dlon=-0.01)]
+    lines = attribution.back_trajectories(sites, [STATION, POWAI], wx, p)
+    assert [(ln.station_id, ln.ts) for ln in lines] == [(s["id"], ts) for ts in wx["ts"] for s in (STATION, POWAI)]
+    mine = [ln for ln in lines if ln.station_id == "st"]
+    for k, ln in enumerate(mine):
+        assert ln.path[0] == (STATION["lat"], STATION["lon"]) and len(ln.path) == min(k, 2) + 2  # 3 h of wind at most
+        assert all(b[1] > a[1] for a, b in zip(ln.path, ln.path[1:]))  # it runs east, upwind
+    assert mine[0].passes == [] and mine[0].p_exceed == 0.2
+    for ln in mine[1:]:
+        (up,) = ln.passes
+        assert up["site_id"] == "up" and up["cross_m"] < 10 and 1040 < up["along_m"] < 1060  # 0.01° of longitude
+    assert all(ln.passes == [] for ln in lines if ln.station_id == "st2")  # Powai's air came from elsewhere
+
+
+def test_the_upwind_reason_names_the_line_the_site_sits_on_and_counts_its_hours():
+    wx = wx_from(90, hours=6)
+    p = p_high(wx)
+    sites = [site("up", dlon=0.01)]
+    lines = attribution.back_trajectories(sites, [STATION], wx, p)
+    up = attribution.upwind_details(sites, lines)["up"]
+    assert up["station"] == "Chakala station" and up["hours"] == up["station_hours"] == 6
+    assert up["hours"] == sum(any(x["site_id"] == "up" for x in ln.passes) for ln in lines)
+    (r,) = attribution.rank([{"site_id": "up", "name": "Up", "upwind": up["exposure"], "upwind_station": up["station"],
+                              "upwind_hours": up["hours"], "upwind_station_hours": up["station_hours"],
+                              "trust": None, "has_sensor": False}])
+    assert r.reasons[0] == "Sits upwind of Chakala station for 6 likely-spike hours."
+
+
+def test_hours_upwind_of_another_station_are_counted_apart():
+    r = attribution.rank([{"site_id": "x", "name": "X", "upwind": 0.8, "upwind_station": "Chakala station",
+                           "upwind_hours": 7, "upwind_station_hours": 5, "trust": None, "has_sensor": False}])[0]
+    assert r.reasons[0] == "Sits upwind of Chakala station for 5 likely-spike hours, and of other stations for 2."
+
+
 def test_site_directly_upwind_outranks_one_off_axis():
     wx = wx_from(90)  # wind from the east
     sites = [site("up", dlon=0.01), site("side", dlat=0.01), site("down", dlon=-0.01)]
@@ -67,6 +115,54 @@ def test_ranking_is_deterministic_on_ties():
 def test_unknown_monitor_is_not_counted_as_missing():
     r = attribution.rank([{"site_id": "X", "name": "X", "upwind": 0, "trust": None, "has_sensor": False, "sensor_known": False}])[0]
     assert r.components["unsensored"] == 0 and r.score == 0
+
+
+def three_sites(**scores):
+    """High, mid and low priority sites, with an optional latest Dust Score each."""
+    rows = [{"site_id": "hi", "name": "hi", "upwind": 0.9, "trust": 20, "has_sensor": True},
+            {"site_id": "mid", "name": "mid", "upwind": 0.5, "trust": 60, "has_sensor": True},
+            {"site_id": "lo", "name": "lo", "upwind": 0.0, "trust": 95, "has_sensor": True}]
+    return [{**r, "dust_score": scores.get(r["site_id"])} for r in rows]
+
+
+def test_a_poor_dust_score_goes_to_the_top_with_the_reason():
+    ranked = attribution.rank(three_sites(lo=31.6, hi=55))
+    assert [r.site_id for r in ranked] == ["lo", "hi", "mid"]
+    top = ranked[0]
+    assert top.rank == 1 and top.incentive == "top" and top.dust_score == 31.6
+    assert top.reasons[0] == "Its latest Dust Score is 31.6/100: below 40 puts it at the top of the list."
+    assert ranked[0].score < ranked[1].score  # the priority points themselves are unchanged
+    assert ranked[1].incentive is None and ranked[1].dust_score == 55
+
+
+def test_a_good_dust_score_earns_fewer_routine_visits_and_goes_below_the_rest():
+    ranked = attribution.rank(three_sites(hi=86))
+    assert [r.site_id for r in ranked] == ["mid", "lo", "hi"]
+    good = ranked[-1]
+    assert good.incentive == "fewer_visits" and good.rank == 3
+    assert good.reasons[0] == ("Its latest Dust Score is 86/100: 80 or more earns fewer routine visits, "
+                               "so it goes below the sites without a good score.")
+    assert len(good.reasons) == 3  # its own top two reasons stay
+
+
+def test_sites_in_the_same_band_keep_their_priority_order():
+    ranked = attribution.rank(three_sites(hi=20, lo=10, mid=90))
+    assert [r.site_id for r in ranked] == ["hi", "lo", "mid"]
+    assert ranked[0].incentive == ranked[1].incentive == "top"
+
+
+def test_without_dust_scores_the_ranking_is_unchanged():
+    plain = attribution.rank([{k: v for k, v in r.items() if k != "dust_score"} for r in three_sites()])
+    scored = attribution.rank(three_sites())
+    assert [r.site_id for r in plain] == [r.site_id for r in scored] == ["hi", "mid", "lo"]
+    assert [r.reasons for r in plain] == [r.reasons for r in scored]
+    assert all(r.incentive is None and r.dust_score is None for r in scored)
+
+
+def test_band_edges_follow_the_dust_score():
+    ranked = {r.site_id: r for r in attribution.rank(three_sites(hi=40, mid=79.9, lo=80))}
+    assert ranked["hi"].incentive is None and ranked["mid"].incentive is None
+    assert ranked["lo"].incentive == "fewer_visits"
 
 
 # D8 from measured data (issue #56): station hours above 100 µg/m³ to which the site's own plume, in the

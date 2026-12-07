@@ -1,3 +1,4 @@
+import type { Status } from "./queries";
 // Public read API (PRD F5, issue #37) for MPCB and researchers: forecast, Safe-Work Windows and Dust
 // Scores. Shapes are explicit so nothing personal or internal leaks: no receptor names, people counts,
 // officer notes or citizen reports. Pure, so they're unit-tested.
@@ -52,6 +53,14 @@ export function publicWindows<R extends { site_id: string; ts: string; status: s
   }));
 }
 
-export function publicScores<R extends { site_id: string; name: string; score: number; band: string; demo: boolean }>(rows: R[]) {
-  return rows.map((r) => ({ site_id: r.site_id, name: r.name, score: Math.round(r.score), band: r.band, demo: r.demo }));
+// The public site page's Safe-Work Windows strip: the hour and its status, never the reason, which names
+// schools, hospitals and how many people live nearby.
+export function publicHours<R extends { ts: string; status: Status }>(rows: R[]): { ts: string; status: Status }[] {
+  return rows.map((r) => ({ ts: r.ts, status: r.status }));
 }
+
+// Also the only data the public map page sends to the browser.
+export function publicScores<R extends { site_id: string; name: string; score: number; band: string; demo: boolean; lat: number; lon: number }>(rows: R[]) {
+  return rows.map((r) => ({ site_id: r.site_id, name: r.name, score: Math.round(r.score), band: r.band, demo: r.demo, lat: r.lat, lon: r.lon }));
+}
+export type PublicScore = ReturnType<typeof publicScores>[number];
