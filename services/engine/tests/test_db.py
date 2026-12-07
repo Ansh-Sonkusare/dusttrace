@@ -380,7 +380,7 @@ def test_an_outcome_resent_from_the_phone_is_stored_once_and_its_photo_goes_with
     tapped, received = one(conn, "select at, received_at from inspections where id=%s", (iid,))
     assert received - tapped > pd.Timedelta(hours=2)                # logged offline, received later
     assert db.site_signals(conn, "K-East")["A"]["violations"] == 1
-    db.migrate(conn)
+    db.migrate(conn, force=True)  # re-applying the migrations keeps when each outcome was tapped and received
     assert one(conn, "select at, received_at from inspections where id=%s", (iid,)) == (tapped, received)
     assert one(conn, "select count(*) from inspections where received_at is not null")[0] == 3
     conn.execute("delete from inspections where id=%s", (iid,))
