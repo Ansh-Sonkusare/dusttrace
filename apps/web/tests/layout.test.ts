@@ -26,4 +26,9 @@ describe("pages on a phone", () => {
   it("lets a scroll-x box scroll sideways", () => {
     expect(readFileSync(join(web, "app/globals.css"), "utf8")).toMatch(/\.scroll-x \{ overflow-x: auto; \}/);
   });
+
+  it("wraps a list item's head row, so a rank with a Dust Score pill fits on Inspect", () => {
+    const rule = readFileSync(join(web, "app/globals.css"), "utf8").match(/^\.item \.hd \{[^}]*\}/m)?.[0] ?? "";
+    expect(rule).toMatch(/flex-wrap: wrap/);
+  });
 });
