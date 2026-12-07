@@ -497,6 +497,18 @@ def latest_dust_scores(conn, ward_id: str) -> dict:
     return {r[0]: float(r[1]) for r in rows}
 
 
+def write_trajectories(conn, run_id: int, lines) -> None:
+    """Each station's back-trajectory per hour (attribution.Trajectory), from the station back upwind."""
+    with conn.cursor() as cur:
+        cur.executemany(
+            """insert into back_trajectories (run_id, station_id, ts, p_exceed, geom, sites)
+               values (%s,%s,%s,%s, st_setsrid(st_geomfromgeojson(%s), 4326), %s)""",
+            [(run_id, t.station_id, t.ts.to_pydatetime(), round(t.p_exceed, 4),  # real can't hold 1e-60
+              json.dumps({"type": "LineString", "coordinates": [[round(lon, 6), round(lat, 6)] for lat, lon in t.path]}),
+              json.dumps(t.passes)) for t in lines if len(t.path) >= 2],
+        )
+
+
 def pending_requests(conn, site_id: str) -> list[dict]:
     """Evidence requests on the site's open case still waiting; `received` is False once an officer marked the
     reply not received (D7 then escalates), None while nobody has said."""
@@ -629,6 +641,17 @@ def write_candidates(conn, ward_id: str, before: str, after: str, cands: list[di
         )
     conn.commit()
     return len(cands)
+
+
+def write_discovery_run(conn, ward_id: str, before: str, after: str, reference: str, score: dict) -> None:
+    """How a Sentinel-2 discovery run scored (discover.evaluate) and against what."""
+    conn.execute(
+        """insert into discovery_runs (ward_id, scene_before, scene_after, reference, candidates, near_osm, near_confirmed,
+           rejected, unchecked, osm_sites, osm_found, precision, recall)
+           values (%(ward)s, %(before)s, %(after)s, %(reference)s, %(candidates)s, %(near_osm)s, %(near_confirmed)s,
+                   %(rejected)s, %(unchecked)s, %(osm_sites)s, %(osm_found)s, %(precision)s, %(recall)s)""",
+        {"ward": ward_id, "before": before, "after": after, "reference": reference, **score})
+    conn.commit()
 
 
 def write_cams(conn, df: pd.DataFrame) -> int:

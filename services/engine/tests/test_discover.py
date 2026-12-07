@@ -50,10 +50,38 @@ def test_candidates_are_patches_big_enough_with_positions_and_areas():
     assert 19.0 < c["lat"] < 19.2 and 72.7 < c["lon"] < 73.0
 
 
-def test_matching_and_scoring_against_known_sites():
+def test_matching_candidates_to_known_sites():
     cands = [{"lat": 19.1170, "lon": 72.8560, "area_m2": 9000}, {"lat": 19.1300, "lon": 72.8900, "area_m2": 4000}]
     sites = [{"id": "A", "lat": 19.1172, "lon": 72.8563}, {"id": "Z", "lat": 19.1000, "lon": 72.8400}]
     matched = discover.match(cands, sites, radius_m=300)
     assert [c["site_id"] for c in matched] == ["A", None]
-    score = discover.evaluate(matched, sites, radius_m=300)
-    assert score == pytest.approx({"precision": 0.5, "recall": 0.5, "found": 2, "known": 2})
+
+
+def _at(lat, lon, **kw):
+    return {"lat": lat, "lon": lon, **kw}
+
+
+def test_scored_against_mapped_areas_and_officer_verdicts_with_unchecked_candidates_counted_wrong():
+    osm = [_at(19.1100, 72.8600, id="osm-1"), _at(19.1200, 72.8700, id="osm-2"), _at(19.1300, 72.8800, id="osm-3"),
+           _at(19.1000, 72.8500, id="osm-4")]
+    confirmed = [_at(19.1250, 72.8950, id="sat-9")]   # a site an officer confirmed
+    rejected = [_at(19.1050, 72.8900)]                 # a candidate an officer rejected
+    cands = [_at(19.1101, 72.8602), _at(19.1102, 72.8598),  # both on osm-1
+             _at(19.1199, 72.8702),                         # osm-2
+             _at(19.1251, 72.8951),                         # the confirmed site
+             _at(19.1052, 72.8901),                         # where the rejected one was (about 30 m off)
+             _at(19.1400, 72.8400), _at(19.0950, 72.8800)]  # nobody has looked
+    s = discover.evaluate(cands, osm, confirmed, rejected)
+    assert s == pytest.approx({"candidates": 7, "near_osm": 3, "near_confirmed": 1, "rejected": 1, "unchecked": 2,
+                               "osm_sites": 4, "osm_found": 2, "precision": 4 / 7, "recall": 2 / 4})
+
+
+def test_a_rejection_only_covers_the_patch_it_was_about_and_a_real_site_wins():
+    s = discover.evaluate([_at(19.1100, 72.8600), _at(19.1050, 72.8900)], [_at(19.1101, 72.8601, id="osm-1")], [],
+                          [_at(19.1100, 72.8600), _at(19.1060, 72.8900)])  # 111 m from the second candidate
+    assert (s["near_osm"], s["rejected"], s["unchecked"]) == (1, 0, 1)
+
+
+def test_no_candidates_or_no_mapped_areas_give_no_score_rather_than_zero():
+    assert discover.evaluate([], [_at(19.11, 72.86, id="osm-1")], [], [])["precision"] is None
+    assert discover.evaluate([_at(19.11, 72.86)], [], [], [])["recall"] is None

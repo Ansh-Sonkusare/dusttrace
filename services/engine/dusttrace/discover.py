@@ -20,6 +20,7 @@ ASSETS = ["blue", "red", "nir", "swir16", "scl"]
 BAD_SCL = {1, 3, 8, 9, 10, 11}
 BSI_GAIN, NDVI_DROP = 0.08, 0.08
 MIN_AREA_M2 = 2500
+REJECTED_M = 100  # a candidate this close to one an officer rejected is the same patch of ground
 
 
 def indices(b: dict) -> dict:
@@ -74,13 +75,22 @@ def match(cands: list[dict], sites: list[dict], radius_m: float = 300) -> list[d
     return out
 
 
-def evaluate(matched: list[dict], sites: list[dict], radius_m: float = 300) -> dict:
-    """Precision: share of candidates near a known active site. Recall: share of known sites found."""
-    found = len(matched)
-    hits = sum(1 for c in matched if c.get("site_id"))
-    seen = {c["site_id"] for c in matched if c.get("site_id")}
-    return {"precision": hits / found if found else 0.0, "recall": len(seen) / len(sites) if sites else 0.0,
-            "found": found, "known": len(sites)}
+def evaluate(cands: list[dict], osm: list[dict], confirmed: list[dict], rejected: list[dict],
+             radius_m: float = 300, rejected_m: float = REJECTED_M) -> dict:
+    """Precision and recall against a stated reference: `osm`, the construction areas mapped in OpenStreetMap;
+    `confirmed`, sites an officer confirmed (from a candidate or a residents' report); `rejected`, candidates an
+    officer rejected. A candidate within `radius_m` of an OSM area or a confirmed site is right; one within
+    `rejected_m` of a rejected candidate (the same patch) is wrong; any other is unchecked and counts as wrong, so
+    precision is a floor. Recall is the share of OSM areas with a candidate within `radius_m`: confirmed sites came
+    from the detector or from residents, so they can't measure what it misses."""
+    near = lambda c, pts, r: any(_metres(c, p) <= r for p in pts)
+    on_osm = [near(c, osm, radius_m) for c in cands]
+    on_conf = [not o and near(c, confirmed, radius_m) for c, o in zip(cands, on_osm)]
+    rej = [not (o or k) and near(c, rejected, rejected_m) for c, o, k in zip(cands, on_osm, on_conf)]
+    right, found = sum(on_osm) + sum(on_conf), sum(near(s, cands, radius_m) for s in osm)
+    return {"candidates": len(cands), "near_osm": sum(on_osm), "near_confirmed": sum(on_conf), "rejected": sum(rej),
+            "unchecked": len(cands) - right - sum(rej), "osm_sites": len(osm), "osm_found": found,
+            "precision": right / len(cands) if cands else None, "recall": found / len(osm) if osm else None}
 
 
 # ---------- live fetch (network) ----------
@@ -120,7 +130,7 @@ def read_bands(item: dict, bbox: list[float]) -> tuple[dict, object, object]:
 
 
 def discover(bbox: list[float], sites: list[dict], after: tuple[str, str], before: tuple[str, str]) -> dict:
-    """Pick the clearest scene in each period (same UTM zone), detect change, match and score."""
+    """Pick the clearest scene in each period (same UTM zone), detect change and match it to the sites."""
     a_items, b_items = search(bbox, *after), search(bbox, *before)
     if not a_items or not b_items:
         raise RuntimeError("No clear Sentinel-2 scene in one of the periods")
@@ -130,4 +140,4 @@ def discover(bbox: list[float], sites: list[dict], after: tuple[str, str], befor
     after_b, transform, crs = read_bands(a, bbox)
     before_b, _, _ = read_bands(b, bbox)
     cands = match(candidates(change_mask(before_b, after_b), transform, crs), sites)
-    return {"after": a["id"], "before": b["id"], "candidates": cands, "score": evaluate(cands, sites)}
+    return {"after": a["id"], "before": b["id"], "candidates": cands}
