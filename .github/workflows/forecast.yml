@@ -70,3 +70,39 @@ jobs:
         if: steps.gate.outputs.ok == 'true'
         # The free plan caps the database at 500 MB (issue #84). Covers every ward, so the second leg finds little.
         run: python -m dusttrace prune
+
+  # GitHub drops most scheduled runs here (3-4 a day of 24, issue #83), so each run starts the next one: it
+  # waits for :17 past the next hour (at least 20 min away), then dispatches this workflow and the photo labels.
+  # The cron line above restarts the chain if it ever breaks. Cancelling a run ends the chain until the next cron
+  # run. A run already queued or waiting (a manual backfill, a late cron run) takes the slot instead of a new one.
+  next:
+    needs: run
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      actions: write
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HAS_DB: ${{ secrets.DATABASE_URL != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        if: env.HAS_DB == 'true'
+        with:
+          sparse-checkout: services/engine/dusttrace/clock.py
+          sparse-checkout-cone-mode: false
+      - name: Wait for the next tick
+        if: env.HAS_DB == 'true'
+        run: sleep "$(python3 -I services/engine/dusttrace/clock.py --minute 17)"
+      - name: Start the next run
+        if: env.HAS_DB == 'true'
+        run: |
+          waiting=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/forecast.yml/runs?per_page=30" \
+            --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID and .status != \"completed\")] | length")
+          if [ "$waiting" -gt 0 ]; then
+            echo "A forecast run is already queued; it carries the chain on."
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/forecast.yml/dispatches" -f ref=main
+          fi
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/photos.yml/dispatches" -f ref=main
