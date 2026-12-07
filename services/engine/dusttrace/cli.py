@@ -97,6 +97,8 @@ def main(argv: list[str] | None = None) -> int:
         took = offline.snapshot(settings.database_url, out)
         print(f"snapshot: {took['file']} ({took['bytes'] / 1e6:.1f} MB) from Postgres {took['server_version']}; "
               f"latest runs {json.dumps(took['latest_runs'])}; hashes blanked in {json.dumps(took['rows_blanked'])}")
+        for line in took["missing"]:
+            print(f"missing for the demo: {line}, then snapshot again (docs/demo.md)")
         return 0
     if args.cmd == "restore":
         got = offline.restore(args.file, args.into)

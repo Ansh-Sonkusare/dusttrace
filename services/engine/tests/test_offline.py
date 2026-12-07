@@ -198,6 +198,9 @@ def test_snapshot_restores_into_a_fresh_local_database(conn, db_url, tmp_path):
     dump = tmp_path / "dusttrace.dump"
     took = offline.snapshot(db_url, dump)
     assert took["bytes"] == dump.stat().st_size > 0
+    # The seeded database has no back-test, run or satellite pass: the snapshot says what the demo will miss.
+    assert any(m.startswith("K-East: no back-test") and m.endswith("--ward K-East backtest --days 60") for m in took["missing"])
+    assert any("satellite candidate" in m and m.endswith("discover") for m in took["missing"])
     assert tarfile.is_tarfile(dump)  # pg_dump's directory format, packed into one file
 
     target = _url(db_url, "_restored")

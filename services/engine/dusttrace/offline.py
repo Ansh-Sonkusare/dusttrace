@@ -106,6 +106,33 @@ def _latest_runs(conn) -> dict[str, str]:
     return {w: t.isoformat() for w, t in rows}
 
 
+# What the demo script shows from the database, by ward, and the command that makes it when missing (docs/demo.md).
+_EVIDENCE = [
+    ("back-test with a spike day to replay (Forecast, step 2)", "backtest --days 60",
+     """select coalesce(jsonb_array_length(replays->'days'), 0) from backtests
+         where ward_id=%s and kind='standard' order by created_at desc limit 1"""),
+    ("back-trajectory lines in the latest run (overview map, step 3)", "run",
+     "select count(*) from back_trajectories where run_id=(select max(id) from runs where ward_id=%s)"),
+    ("satellite candidate off the site list (Inspect today, step 5)", "discover",
+     "select count(*) from site_candidates where ward_id=%s and site_id is null and status <> 'rejected'"),
+]
+
+
+def missing_evidence(conn) -> list[str]:
+    """What the demo script would show empty, one line per ward and step, with the command that fills it."""
+    out = []
+    for ward in WARDS:
+        for what, cmd, query in _EVIDENCE:
+            try:
+                row = conn.execute(query, (ward,)).fetchone()
+            except (psycopg.errors.UndefinedTable, psycopg.errors.UndefinedColumn):  # a database before #71
+                conn.rollback()
+                row = None
+            if not row or not row[0]:
+                out.append(f"{ward}: no {what}; python -m dusttrace --ward {ward} {cmd}")
+    return out
+
+
 def snapshot(url: str, out: Path) -> dict:
     """Dump the database's public schema to `out`: pg_dump's directory format (each table's data compressed),
     packed into one tar file. Hashed client addresses and node key hashes stay behind (SKIP_DATA, BLANK)."""
@@ -118,6 +145,8 @@ def snapshot(url: str, out: Path) -> dict:
         _pg(["pg_dump", "--format=directory", "--compress=9", "--schema=public", "--no-owner", "--no-privileges",
              *[f"--exclude-table-data=public.{t}" for t in SKIP_DATA], f"--file={d}"], url)
         blanked = _blank(d, url)
+        part.unlink(missing_ok=True)
+        part.touch(mode=0o600)  # residents' reports and photos: readable by this user only
         with tarfile.open(part, "w") as tar:
             for f in sorted(d.iterdir()):
                 tar.add(f, arcname=f.name)
@@ -125,8 +154,9 @@ def snapshot(url: str, out: Path) -> dict:
         with psycopg.connect(url) as c:
             version = c.execute("show server_version").fetchone()[0]
             runs = _latest_runs(c)
+            missing = missing_evidence(c)
     return {"file": str(out), "bytes": out.stat().st_size, "server_version": version, "latest_runs": runs,
-            "rows_blanked": blanked}
+            "rows_blanked": blanked, "missing": missing}
 
 
 def _blank(d: Path, url: str) -> dict[str, int]:

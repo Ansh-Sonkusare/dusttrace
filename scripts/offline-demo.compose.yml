@@ -1,4 +1,6 @@
-# Optional: Postgres + PostGIS for the offline demo, for a laptop without them installed (docs/demo.md).
+# Optional: the Postgres + PostGIS server for the offline demo in a container (docs/demo.md). The laptop still
+# needs the Postgres client tools, psql, pg_isready and pg_restore, of this major version or newer: start runs
+# them (apt install postgresql-client-16, brew install libpq, or Postgres.app).
 # Pull the image while online:  docker compose -f scripts/offline-demo.compose.yml pull
 # Then:  docker compose -f scripts/offline-demo.compose.yml up -d
 #        DEMO_DATABASE_URL=postgresql://postgres@localhost:5433/dusttrace_demo scripts/offline-demo.sh start <snapshot>
