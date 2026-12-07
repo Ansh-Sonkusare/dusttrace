@@ -364,6 +364,8 @@ def test_overpass_names_the_project_in_its_user_agent():
 
     def reply(req):
         agents.append(req.headers.get("user-agent", ""))
+        if b"construction" in req.content:
+            return httpx.Response(200, json=load("overpass_construction.json"))
         return httpx.Response(200, json={"elements": [_osm("node", 1, "Test School", "school")]})
     overpass.fetch(BBOX, client=overpass.client(transport=httpx.MockTransport(reply)), sleep=lambda s: None)
     overpass.fetch_sites(BBOX, client=overpass.client(transport=httpx.MockTransport(reply)), sleep=lambda s: None)
@@ -423,4 +425,29 @@ def test_housing_says_why_it_cannot_refresh_and_writes_nothing(monkeypatch):
     settings = Settings(database_url="postgresql://unused", openaq_api_key=None, ward_id="K-East")
     with pytest.raises(RuntimeError, match=r"shut down on 30 Nov 2026.*the stored housing receptors stay"):
         pipeline.load_housing_osm(None, settings)  # fails before it touches the database
+
+
+def test_a_mirror_whose_query_failed_inside_a_200_is_skipped(caplog):
+    # 7 Dec: overpass-api.de answered the site query 200 with nothing in it, so the pull stopped there.
+    # Overpass reports a timed-out or out-of-memory query as a 200 with a remark and no elements.
+    def reply(req):
+        if req.url.host == "overpass-api.de":
+            return httpx.Response(200, json={"version": 0.6, "elements": [],
+                                             "remark": "runtime error: Query timed out in \"query\" at line 3 after 61 seconds."})
+        if req.url.host == "overpass.kumi.systems":
+            return httpx.Response(200, json={"version": 0.6, "elements": []})
+        return httpx.Response(200, json=load("overpass_construction.json"))
+    with caplog.at_level("WARNING", logger="dusttrace"):
+        sites = overpass.fetch_sites(BBOX, client=overpass.client(transport=httpx.MockTransport(reply)), sleep=lambda s: None)
+    assert len(sites) == 3
+    assert "overpass-api.de: runtime error: Query timed out" in caplog.text
+    assert "overpass.kumi.systems: answered with nothing" in caplog.text
+
+
+def test_when_every_mirror_answers_with_nothing_the_stored_rows_stay(monkeypatch):
+    monkeypatch.setattr(overpass, "client", lambda **k: httpx.Client(
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json={"elements": []}))))
+    with pytest.raises(RuntimeError) as e:
+        pipeline.fetch_osm_sites(BBOX)
+    assert "overpass-api.de: answered with nothing" in str(e.value) and "the stored construction sites stay" in str(e.value)
 

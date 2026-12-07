@@ -108,18 +108,26 @@ def _reason(e: Exception) -> str:
 
 
 def ask(q: str, parse_fn, c: httpx.Client | None = None, sleep=time.sleep):
-    """Each mirror in turn until one answers with JSON; logs why each one before it failed."""
+    """Each mirror in turn until one answers with something usable; logs why each one before it failed.
+    A query that times out or runs out of memory still comes back 200, as a remark with no elements, and a
+    mirror under load can answer with nothing at all: both count as that mirror failing (issue #86)."""
     c = c or client()
     reasons = []
     for url in OVERPASS_URLS:
         host = httpx.URL(url).host
         try:
             r = http.post(c, url, data={"data": q}, tries=2, sleep=sleep)
-            return parse_fn(r.json())
+            payload = r.json()
         except httpx.HTTPError as e:
             reasons.append(f"{host}: {_reason(e)}")
         except ValueError:
             reasons.append(f"{host}: {server_error(r.text)}")
+        else:
+            got = parse_fn(payload)
+            if got:
+                return got
+            remark = str(payload.get("remark") or "")
+            reasons.append(f"{host}: {remark[:160] if 'error' in remark.lower() else 'answered with nothing'}")
         log.warning("Overpass %s", reasons[-1])
     raise Unavailable("every Overpass mirror failed (" + "; ".join(reasons) + ")")
 
