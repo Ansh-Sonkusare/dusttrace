@@ -126,8 +126,9 @@ def ask(q: str, parse_fn, c: httpx.Client | None = None, sleep=time.sleep):
             got = parse_fn(payload)
             if got:
                 return got
-            remark = str(payload.get("remark") or "")
-            reasons.append(f"{host}: {remark[:160] if 'error' in remark.lower() else 'answered with nothing'}")
+            remark, n = str(payload.get("remark") or ""), len(payload.get("elements") or [])
+            reasons.append(f"{host}: " + (remark[:160] if "error" in remark.lower()
+                                          else f"{n} elements, none usable" if n else "answered with nothing"))
         log.warning("Overpass %s", reasons[-1])
     raise Unavailable("every Overpass mirror failed (" + "; ".join(reasons) + ")")
 
@@ -144,6 +145,7 @@ SITE_AREA = (1_000, 300_000)  # m2: smaller is noise, larger is a mapped zone, n
 def sites_query(bbox: list[float]) -> str:
     min_lon, min_lat, max_lon, max_lat = bbox
     b = f"{min_lat},{min_lon},{max_lat},{max_lon}"
+    # One geometry per `out`: Overpass keeps the last of geom, bb and center, so ask for the bounds alone.
     return f"""
 [out:json][timeout:60];
 (
@@ -151,7 +153,7 @@ def sites_query(bbox: list[float]) -> str:
   relation["landuse"="construction"]({b});
   way["building"="construction"]({b});
 );
-out center tags bb;
+out tags bb;
 """
 
 
@@ -167,9 +169,11 @@ def _activity(tags: dict) -> str:
 def parse_sites(payload: dict) -> list[dict]:
     out = []
     for el in payload.get("elements") or []:
-        tags, c, b = el.get("tags") or {}, el.get("center") or {}, el.get("bounds") or {}
-        if not c or not b:
+        tags, b = el.get("tags") or {}, el.get("bounds") or {}
+        if not b:
             continue
+        # the middle of the bounds, as Overpass computes `center`
+        c = el.get("center") or {"lat": (b["minlat"] + b["maxlat"]) / 2, "lon": (b["minlon"] + b["maxlon"]) / 2}
         h = (b["maxlat"] - b["minlat"]) * 111_320
         w = (b["maxlon"] - b["minlon"]) * 111_320 * math.cos(math.radians(c["lat"]))
         area = 0.7 * h * w  # mapped outlines fill about 70% of their bounding box
