@@ -3,7 +3,6 @@
 import { revalidatePath } from "next/cache";
 import { canAnswerPhoto, parsePhotoReply } from "./cases";
 import { q } from "./db";
-import { parseOutcome } from "./officer";
 import { cleanJpeg, type Jpeg } from "./photo";
 import { planSecret, verifySite } from "./plan";
 import { getReportedPlaces } from "./queries";
@@ -55,26 +54,6 @@ export async function answerPhotoRequest(form: FormData): Promise<string | null>
   if (!rows.length) return "This request was already answered, or it has expired.";
   revalidatePath("/cases");
   return null;
-}
-
-// An officer logs what they found at a site. It links to the site's open case and answers any spot
-// check the agent asked for, so D7 won't escalate it. The engine reads outcomes on its next run.
-export async function logOutcome(form: FormData): Promise<void> {
-  const parsed = parseOutcome(form);
-  if (!parsed.ok) return;
-  const { site_id, outcome, note } = parsed.value;
-  await q(
-    `insert into inspections (site_id, case_id, outcome, note, officer)
-     values ($1, (select id from cases where site_id=$1 and closed_at is null), $2, nullif($3, ''), 'ward officer')`,
-    [site_id, outcome, note],
-  );
-  await q(
-    `update case_actions set status='answered' where status='requested' and action='REQUEST_SPOT_CHECK'
-        and case_id = (select id from cases where site_id=$1 and closed_at is null)`,
-    [site_id],
-  );
-  revalidatePath("/officer");
-  revalidatePath("/cases");
 }
 
 // A site manager accepts today's plan from their signed link. The token is checked again here.

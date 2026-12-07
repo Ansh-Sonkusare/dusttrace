@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { answerPhotoRequest } from "@/lib/actions";
 import { PHOTO_REPLY, type PhotoReply as Reply } from "@/lib/cases";
-import { shrink } from "@/lib/photo";
+import { shrink } from "@/lib/shrink";
 
 // The officer records the site's reply to a photo request: the photo with what it shows, or that none came.
 // The photo is shrunk and re-encoded in the browser before upload, as on the residents' report form.
