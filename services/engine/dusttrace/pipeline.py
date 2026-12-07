@@ -810,6 +810,9 @@ def backtest(conn, settings: Settings, days: int = 60) -> dict:
     mode = ("live" if not wx_used["synthetic"].any() else "mixed") if is_real else "synthetic"
     on = [label for k, label in (("cams", "CAMS"), ("festival", "festival calendar"), ("upwind_sites", "upwind sites")) if used[k]]
     note = f"{res.note} Inputs as in runs: {', '.join(on) if on else 'station history and weather only'}."
+    if used["cams"]:
+        note += (" CAMS at the target hour comes from Open-Meteo's archive, which keeps CAMS forecasts made near that hour,"
+                 " so it is later than the issue time too.")
     row = conn.execute(
         """insert into backtests (ward_id, data_mode, stations, train_end, test_end, origins, metrics, spike_day, daily, replays,
                                   note)

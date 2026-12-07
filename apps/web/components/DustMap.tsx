@@ -164,7 +164,7 @@ export default function DustMap({ center, sites, receptors, stations, nodes, hou
         {nodes.length > 0 && <span><i className="dot" style={{ background: "#0B0B0C", boxShadow: "inset 0 0 0 2px #86BDB9" }} /> DustTrace Node</span>}
         <span><i className="dot" style={{ background: "#E0A245", opacity: 0.4 }} /> Plume above 25 µg/m³ added</span>
         <span><i style={{ display: "inline-block", width: 18, borderTop: "2px dashed #86BDB9", verticalAlign: 3, marginRight: 6 }} />Air reaching a station, last 3 h</span>
-        <span><i className="dot" style={{ background: "transparent", boxShadow: "inset 0 0 0 2px #F2F2F2" }} /> Site the air passed</span>
+        <span><i className="dot" style={{ background: "transparent", boxShadow: "inset 0 0 0 2px #F2F2F2" }} /> Site near the air&apos;s path (within about 1 km)</span>
       </div>
       <p className="small muted" style={{ margin: 0, padding: "0 18px 16px" }}>{pathNote(h, hours.some((x) => x.p != null))}</p>
     </div>
