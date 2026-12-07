@@ -26,6 +26,54 @@ def test_back_trajectory_runs_upwind():
     assert lons[0] == STATION["lon"] and all(b > a for a, b in zip(lons, lons[1:]))  # wind from the east: look east
 
 
+def test_a_line_stops_where_the_wind_is_missing():
+    wx = wx_from(90).iloc[:3].copy()
+    wx.loc[wx.index[0], "wind_speed"] = np.nan  # the earliest of the three hours
+    pts = attribution.back_trajectory(STATION["lat"], STATION["lon"], wx)
+    assert len(pts) == 3 and not np.isnan(pts).any()
+
+
+POWAI = {"id": "st2", "name": "Powai station", "lat": 19.12, "lon": 72.905}
+
+
+def test_each_station_gets_a_line_per_hour_that_marks_the_sites_it_passes_when_a_spike_is_likely():
+    wx = wx_from(90, hours=4)  # wind from the east
+    p = p_high(wx)
+    p.iloc[0] = 0.2  # an hour unlikely to spike counts no site
+    sites = [site("up", dlon=0.01), site("side", dlat=0.01), site("down", dlon=-0.01)]
+    lines = attribution.back_trajectories(sites, [STATION, POWAI], wx, p)
+    assert [(ln.station_id, ln.ts) for ln in lines] == [(s["id"], ts) for ts in wx["ts"] for s in (STATION, POWAI)]
+    mine = [ln for ln in lines if ln.station_id == "st"]
+    for k, ln in enumerate(mine):
+        assert ln.path[0] == (STATION["lat"], STATION["lon"]) and len(ln.path) == min(k, 2) + 2  # 3 h of wind at most
+        assert all(b[1] > a[1] for a, b in zip(ln.path, ln.path[1:]))  # it runs east, upwind
+    assert mine[0].passes == [] and mine[0].p_exceed == 0.2
+    for ln in mine[1:]:
+        (up,) = ln.passes
+        assert up["site_id"] == "up" and up["cross_m"] < 10 and 1040 < up["along_m"] < 1060  # 0.01° of longitude
+    assert all(ln.passes == [] for ln in lines if ln.station_id == "st2")  # Powai's air came from elsewhere
+
+
+def test_the_upwind_reason_names_the_line_the_site_sits_on_and_counts_its_hours():
+    wx = wx_from(90, hours=6)
+    p = p_high(wx)
+    sites = [site("up", dlon=0.01)]
+    lines = attribution.back_trajectories(sites, [STATION], wx, p)
+    up = attribution.upwind_details(sites, lines)["up"]
+    assert up["station"] == "Chakala station" and up["hours"] == up["station_hours"] == 6
+    assert up["hours"] == sum(any(x["site_id"] == "up" for x in ln.passes) for ln in lines)
+    (r,) = attribution.rank([{"site_id": "up", "name": "Up", "upwind": up["exposure"], "upwind_station": up["station"],
+                              "upwind_hours": up["hours"], "upwind_station_hours": up["station_hours"],
+                              "trust": None, "has_sensor": False}])
+    assert r.reasons[0] == "Sits upwind of Chakala station for 6 likely-spike hours."
+
+
+def test_hours_upwind_of_another_station_are_counted_apart():
+    r = attribution.rank([{"site_id": "x", "name": "X", "upwind": 0.8, "upwind_station": "Chakala station",
+                           "upwind_hours": 7, "upwind_station_hours": 5, "trust": None, "has_sensor": False}])[0]
+    assert r.reasons[0] == "Sits upwind of Chakala station for 5 likely-spike hours, and of other stations for 2."
+
+
 def test_site_directly_upwind_outranks_one_off_axis():
     wx = wx_from(90)  # wind from the east
     sites = [site("up", dlon=0.01), site("side", dlat=0.01), site("down", dlon=-0.01)]

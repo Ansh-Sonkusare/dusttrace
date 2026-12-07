@@ -8,8 +8,10 @@
   osm-housing  estimated housing exposure: Census 2011 people over OSM residential land (needs network)
   ingest    load weather + readings (--mode auto|live|synthetic, --days N)
   run       train, forecast 72 h (and P(24 h mean > 100) for days 1-3), 48 h of plumes and Safe-Work Windows
-  backtest  replay the last N days with only past data visible (--days N; --compare-inputs tries each new input)
-  discover  Sentinel-2 change detection: possible unregistered sites (needs network)
+  backtest  replay the last N days with only past data visible, and each day measured above 100 against the
+            forecast issued 24-48 h before it (--days N; --compare-inputs tries each new input)
+  discover  Sentinel-2 change detection: possible unregistered sites, and the run's precision and recall against
+            OSM construction areas and officers' verdicts (needs network)
   replay-outage  verify the CAMS fill: hide 4 days before each forecast and score it (--days N)
   verify    data check: how much of the latest run is real; stores data_checks
   replay-rules  the evidence rules (D1, D6-D10) as of a past hour (--as-of), data up to it only; writes nothing

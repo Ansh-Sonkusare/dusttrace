@@ -269,8 +269,9 @@ def run(conn, settings: Settings) -> dict:
     plans = exposure.plan(hours)
     db.write_site_hours(conn, run_id, hours, plans)
     db.write_exposure_avoided(conn, run_id, plans)
-    ranked = rank_sites(conn, ward_id, sites, list(active), future, ward_fc, audits)
+    ranked, lines = rank_sites(conn, ward_id, sites, list(active), future, ward_fc, audits)
     db.write_ranking(conn, run_id, ranked)
+    db.write_trajectories(conn, run_id, lines)
     known = sites.set_index("id")["sensor_known"].to_dict()
     db.write_dust_scores(conn, run_id, score_sites(conn, ward_id, ranked, audits, known))
     windy = signature.dry_windy_hours(wx, t0, settings.horizon_hours)
@@ -297,24 +298,27 @@ def run(conn, settings: Settings) -> dict:
 
 
 def rank_sites(conn, ward_id: str, sites: pd.DataFrame, station_ids: list[str], future: pd.DataFrame,
-               ward_p: pd.Series, audits) -> list:
+               ward_p: pd.Series, audits) -> tuple[list, list]:
     """The ranked inspection list (F4) for the next 24 h of the forecast, ordered by the Dust Score
-    incentives (F8) from each site's latest stored score."""
+    incentives (F8) from each site's latest stored score, and the stations' back-trajectories it read, which
+    the console map draws."""
     st = db.read_frame(conn, "select id, name, lat, lon from stations where id = any(%s)", (station_ids,))
     stations = [{"id": r.id, "name": r.name, "lat": float(r.lat), "lon": float(r.lon)} for r in st.itertuples()]
     site_list = [{"id": r.id, "name": r.name, "lat": r.lat, "lon": r.lon,
                   "sensor_known": bool(getattr(r, "sensor_known", True))} for r in sites.itertuples()]
-    up = attribution.upwind_details(site_list, stations, future.head(24), ward_p)
+    lines = attribution.back_trajectories(site_list, stations, future.head(24), ward_p)
+    up = attribution.upwind_details(site_list, lines)
     trust = {a.site_id: a.score for a in audits}
     signals = db.site_signals(conn, ward_id)
     scores = db.latest_dust_scores(conn, ward_id)
     rows = [{"site_id": s["id"], "name": s["name"], "upwind": up[s["id"]]["exposure"],
              "upwind_station": up[s["id"]]["station"], "upwind_hours": up[s["id"]]["hours"],
+             "upwind_station_hours": up[s["id"]]["station_hours"],
              "trust": trust.get(s["id"]), "has_sensor": s["id"] in trust, "sensor_known": s["sensor_known"],
              "reports": signals.get(s["id"], {}).get("reports", 0),
              "violations": signals.get(s["id"], {}).get("violations", 0),
              "dust_score": scores.get(s["id"])} for s in site_list]
-    return attribution.rank(rows)
+    return attribution.rank(rows), lines
 
 
 def score_sites(conn, ward_id: str, ranked, audits, sensor_known: dict | None = None) -> dict:
@@ -830,33 +834,57 @@ def backtest(conn, settings: Settings, days: int = 60) -> dict:
     mode = ("live" if not wx_used["synthetic"].any() else "mixed") if is_real else "synthetic"
     on = [label for k, label in (("cams", "CAMS"), ("festival", "festival calendar"), ("upwind_sites", "upwind sites")) if used[k]]
     note = f"{res.note} Inputs as in runs: {', '.join(on) if on else 'station history and weather only'}."
+    if used["cams"]:
+        note += (" CAMS at the target hour comes from Open-Meteo's archive, which keeps CAMS forecasts made near that hour,"
+                 " so it is later than the issue time too.")
     row = conn.execute(
-        """insert into backtests (ward_id, data_mode, stations, train_end, test_end, origins, metrics, spike_day, daily, note)
-           values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
+        """insert into backtests (ward_id, data_mode, stations, train_end, test_end, origins, metrics, spike_day, daily, replays,
+                                  note)
+           values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
         (settings.ward_id, mode, res.stations, res.train_end.to_pydatetime(), res.test_end.to_pydatetime(), res.origins,
-         json.dumps(res.metrics), json.dumps(res.spike_day) if res.spike_day else None, json.dumps(res.daily), note)).fetchone()
+         json.dumps(res.metrics), json.dumps(res.spike_day) if res.spike_day else None, json.dumps(res.daily),
+         json.dumps(res.replays), note)).fetchone()
     conn.commit()
     return {"id": row[0], "data_mode": mode, "stations": res.stations, "origins": res.origins, "inputs": used,
-            "metrics": res.metrics, "daily": res.daily, "spike_day": res.spike_day}
+            "metrics": res.metrics, "daily": res.daily, "spike_day": res.spike_day,
+            "replayed": [{k: d[k] for k in ("day", "measured_mean", "issued_at", "forecast_mean", "p_exceed_max", "flagged")}
+                         for d in res.replays["days"]],
+            "without_forecast": res.replays["without_forecast"]}
 
 
 def discover_sites(conn, settings: Settings, months_back: int = 12) -> dict:
     """Sentinel-2 change over the ward (F2): the clearest dry-season scene this year against the same
-    months a year earlier. Stores the candidates; matched ones count as a signal for the agent."""
+    months a year earlier. Stores the candidates (matched ones count as a signal for the agent) and how the
+    candidates inside the ward score against the reference: OSM construction areas and officers' verdicts."""
     from . import discover
 
     seed = load_seed(settings.ward_id)
-    sites = [{"id": r.id, "lat": float(r.lat), "lon": float(r.lon)} for r in
-             db.read_frame(conn, "select id, lat, lon from sites where ward_id=%s", (settings.ward_id,)).itertuples()]
+    ward = seed["ward"]
+    rows = db.read_frame(conn, "select id, lat, lon, source, demo, active from sites where ward_id=%s", (settings.ward_id,))
+    sites = [{"id": r.id, "lat": float(r.lat), "lon": float(r.lon)} for r in rows.itertuples()]
+    real = [{"id": r.id, "lat": float(r.lat), "lon": float(r.lon), "source": r.source} for r in rows.itertuples()
+            if r.active and not r.demo and geo.in_ward(float(r.lat), float(r.lon), ward)]
+    osm = [s for s in real if s["source"] == "osm"]
+    confirmed = [s for s in real if s["source"] in ("satellite", "citizen")]
+    rejected = [{"lat": float(r.lat), "lon": float(r.lon)} for r in db.read_frame(
+        conn, "select lat, lon from site_candidates where ward_id=%s and status='rejected'", (settings.ward_id,)).itertuples()]
     now = pd.Timestamp.now(tz="UTC")
     year = now.year if now.month >= 6 else now.year - 1  # the latest finished dry season (Jan-May)
     after = (f"{year}-01-01T00:00:00Z", f"{year}-05-31T00:00:00Z")
     before = (f"{year - months_back // 12}-01-01T00:00:00Z", f"{year - months_back // 12}-05-31T00:00:00Z") \
         if months_back >= 12 else after
-    res = discover.discover(seed["ward"]["bbox"], sites, after, before)
+    res = discover.discover(ward["bbox"], sites, after, before)
+    inside = [c for c in res["candidates"] if geo.in_ward(c["lat"], c["lon"], ward)]
+    score = discover.evaluate(inside, osm, confirmed, rejected)
+    reference = (f"{len(osm)} construction areas mapped in OpenStreetMap inside the ward (the osm-sites pull: Overpass, "
+                 f"or the ohsome snapshot when it is down), {len(confirmed)} sites officers confirmed from satellite "
+                 f"candidates or residents' reports, and {len(rejected)} candidates officers rejected. A candidate within "
+                 f"300 m of a mapped area or a confirmed site counts as found.")
     n = db.write_candidates(conn, settings.ward_id, res["before"], res["after"], res["candidates"])
+    db.write_discovery_run(conn, settings.ward_id, res["before"], res["after"], reference, score)
     return {"before": res["before"], "after": res["after"], "candidates": n,
-            "matched": sorted({c["site_id"] for c in res["candidates"] if c["site_id"]})}
+            "matched": sorted({c["site_id"] for c in res["candidates"] if c["site_id"]}), "score": score,
+            "reference": reference}
 
 
 def replay_outage(conn, settings: Settings, days: int = 30, outage_h: int = 96) -> dict:
