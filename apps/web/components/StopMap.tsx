@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react";
 import * as maplibregl from "maplibre-gl";
 import type { Map as MLMap, StyleSpecification } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
+import { BASEMAP_STYLE } from "@/lib/basemap";
 import type { Point } from "@/lib/officer";
 
 if (typeof window !== "undefined") maplibregl.setWorkerUrl("/maplibre/maplibre-gl-worker.mjs");
@@ -32,7 +33,7 @@ export default function StopMap({ start, stops, boundary, done }: {
       center: [start.lon, start.lat],
       zoom: 13,
       attributionControl: { compact: true },
-      style: "https://tiles.openfreemap.org/styles/dark",
+      style: BASEMAP_STYLE,
     });
     m.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
     const bounds = new maplibregl.LngLatBounds();

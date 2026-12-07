@@ -17,7 +17,14 @@
   replay-rules  the evidence rules (D1, D6-D10) as of a past hour (--as-of), data up to it only; writes nothing
   case-file <id>  one case in the PRD's shape (JSON), with its state history; id as 142 or DT-KE-0142
   label-photos  label every unlabelled resident photo, in every ward, with the photo model (needs the vision extra)
+  prune     delete old runs' plumes, exposures and Safe-Work Windows that nothing reads, every ward, so the
+            database stays inside the free plan (--detail-days, default 3; --window-days, default 14)
   all       init-db, seed, ingest, run
+
+Offline demo kit (docs/demo.md):
+  snapshot  dump DATABASE_URL to one compressed file (--out; default offline/dusttrace-<UTC time>.dump)
+  restore   load a snapshot into a fresh database on this machine (FILE --into URL); never DATABASE_URL
+  basemap   save the pilot wards' map tiles, fonts and style for the console to serve (needs network)
 """
 
 from __future__ import annotations
@@ -31,8 +38,8 @@ import sys
 
 import pandas as pd
 
-from . import casefile, db, photos, pipeline
-from .config import WARDS, load_seed, load_settings
+from . import casefile, db, offline, photos, pipeline, retention
+from .config import REPO_ROOT, WARDS, load_seed, load_settings
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -60,6 +67,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("discover")
     sub.add_parser("verify")
     sub.add_parser("label-photos")
+    pr = sub.add_parser("prune", help="delete old runs' detail that nothing reads (issue #84)")
+    pr.add_argument("--detail-days", type=int, default=3, help="plumes and exposures of runs older than this")
+    pr.add_argument("--window-days", type=int, default=14, help="Safe-Work Windows of runs older than this")
     rr = sub.add_parser("replay-rules")
     rr.add_argument("--as-of", required=True, help="UTC hour, e.g. 2026-10-07T14:00Z; nothing after it is visible")
     cf = sub.add_parser("case-file", help="one case in the PRD's shape, as JSON")
@@ -74,11 +84,37 @@ def main(argv: list[str] | None = None) -> int:
     al = sub.add_parser("all")
     al.add_argument("--mode", choices=["auto", "live", "synthetic"], default="auto")
     al.add_argument("--days", type=int, default=420)
+    sn = sub.add_parser("snapshot", help="dump DATABASE_URL to one compressed file for the offline demo")
+    sn.add_argument("--out", help="file to write (default offline/dusttrace-<UTC time>.dump in the repo)")
+    rs = sub.add_parser("restore", help="load a snapshot into a fresh database on this machine")
+    rs.add_argument("file")
+    rs.add_argument("--into", required=True, help="the local database to (re)create, e.g. postgresql://postgres@localhost:5432/dusttrace_demo")
+    bm = sub.add_parser("basemap", help="save the pilot wards' basemap for the console to serve offline")
+    bm.add_argument("--out", default=str(REPO_ROOT / "apps" / "web" / "public" / "offline" / "basemap"))
     args = p.parse_args(argv)
 
     settings = load_settings()
     if args.ward:
         settings = dataclasses.replace(settings, ward_id=args.ward)
+    if args.cmd == "snapshot":
+        stamp = pd.Timestamp.now(tz="UTC").strftime("%Y%m%d-%H%M")
+        out = args.out or REPO_ROOT / "offline" / f"dusttrace-{stamp}.dump"
+        took = offline.snapshot(settings.database_url, out)
+        print(f"snapshot: {took['file']} ({took['bytes'] / 1e6:.1f} MB) from Postgres {took['server_version']}; "
+              f"latest runs {json.dumps(took['latest_runs'])}; hashes blanked in {json.dumps(took['rows_blanked'])}")
+        for line in took["missing"]:
+            print(f"missing for the demo: {line}, then snapshot again (docs/demo.md)")
+        return 0
+    if args.cmd == "restore":
+        got = offline.restore(args.file, args.into)
+        print(f"restored {args.file} into {got['database']}: {got['tables']} tables, PostGIS in {got['postgis_schema']}, "
+              f"migrations applied {got['migrations_applied'] or 'none'}; latest runs {json.dumps(got['latest_runs'])}")
+        return 0
+    if args.cmd == "basemap":
+        got = offline.fetch_basemap(args.out)
+        print(f"basemap: {len(got['tiles'])} tiles and {len(got['glyph_ranges'])} glyph ranges for {', '.join(got['fonts'])} "
+              f"({got['bytes'] / 1e6:.1f} MB) in {got['dir']}; box {got['bbox']}")
+        return 0
     with db.connect(settings.database_url) as conn:
         if args.cmd in ("init-db", "all"):
             print("migrations:", db.migrate(conn))
@@ -115,6 +151,10 @@ def main(argv: list[str] | None = None) -> int:
                   f"weather {chk['weather_live']:.0%} live")
             for p in chk["problems"] or ["Everything in this run is real, live data."]:
                 print(" -", p)
+        if args.cmd == "prune":
+            was = retention.database_size(conn)
+            out = retention.prune(conn, pipeline.now_hour(), args.detail_days, args.window_days)
+            print("prune:", json.dumps(out), f"database {was} -> {retention.database_size(conn)}")
         if args.cmd == "replay-rules":
             as_of = pd.Timestamp(args.as_of)
             as_of = (as_of.tz_localize("UTC") if as_of.tzinfo is None else as_of.tz_convert("UTC")).floor("h")
