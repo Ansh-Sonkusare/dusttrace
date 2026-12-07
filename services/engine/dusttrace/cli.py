@@ -17,6 +17,8 @@
   replay-rules  the evidence rules (D1, D6-D10) as of a past hour (--as-of), data up to it only; writes nothing
   case-file <id>  one case in the PRD's shape (JSON), with its state history; id as 142 or DT-KE-0142
   label-photos  label every unlabelled resident photo, in every ward, with the photo model (needs the vision extra)
+  prune     delete old runs' plumes, exposures and Safe-Work Windows that nothing reads, every ward, so the
+            database stays inside the free plan (--detail-days, default 3; --window-days, default 14)
   all       init-db, seed, ingest, run
 
 Offline demo kit (docs/demo.md):
@@ -36,7 +38,7 @@ import sys
 
 import pandas as pd
 
-from . import casefile, db, offline, photos, pipeline
+from . import casefile, db, offline, photos, pipeline, retention
 from .config import REPO_ROOT, WARDS, load_seed, load_settings
 
 
@@ -65,6 +67,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("discover")
     sub.add_parser("verify")
     sub.add_parser("label-photos")
+    pr = sub.add_parser("prune", help="delete old runs' detail that nothing reads (issue #84)")
+    pr.add_argument("--detail-days", type=int, default=3, help="plumes and exposures of runs older than this")
+    pr.add_argument("--window-days", type=int, default=14, help="Safe-Work Windows of runs older than this")
     rr = sub.add_parser("replay-rules")
     rr.add_argument("--as-of", required=True, help="UTC hour, e.g. 2026-10-07T14:00Z; nothing after it is visible")
     cf = sub.add_parser("case-file", help="one case in the PRD's shape, as JSON")
@@ -146,6 +151,10 @@ def main(argv: list[str] | None = None) -> int:
                   f"weather {chk['weather_live']:.0%} live")
             for p in chk["problems"] or ["Everything in this run is real, live data."]:
                 print(" -", p)
+        if args.cmd == "prune":
+            was = retention.database_size(conn)
+            out = retention.prune(conn, pipeline.now_hour(), args.detail_days, args.window_days)
+            print("prune:", json.dumps(out), f"database {was} -> {retention.database_size(conn)}")
         if args.cmd == "replay-rules":
             as_of = pd.Timestamp(args.as_of)
             as_of = (as_of.tz_localize("UTC") if as_of.tzinfo is None else as_of.tz_convert("UTC")).floor("h")

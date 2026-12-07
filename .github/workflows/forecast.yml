@@ -66,3 +66,7 @@ jobs:
       - name: Data check
         if: steps.gate.outputs.ok == 'true'
         run: python -m dusttrace verify
+      - name: Prune old runs' detail
+        if: steps.gate.outputs.ok == 'true'
+        # The free plan caps the database at 500 MB (issue #84). Covers every ward, so the second leg finds little.
+        run: python -m dusttrace prune
