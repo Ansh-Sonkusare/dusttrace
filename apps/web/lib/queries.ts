@@ -310,15 +310,41 @@ export async function getSitePhoto(actionId: string): Promise<Buffer | null> {
   return r[0]?.jpeg ?? null;
 }
 
-export interface Inspection { id: number; site_id: string; site_name: string; outcome: string; note: string | null; officer: string | null; at: string }
+// An officer's inspection; `at` is when they tapped, `received_at` when the server got it (null before issue #70).
+export interface Inspection {
+  id: number; site_id: string; site_name: string; outcome: string; note: string | null; officer: string | null; at: string;
+  received_at: string | null; photo: { width: number; height: number } | null;
+}
+
+const INSPECTION_SQL = `select i.id::int, i.site_id, s.name as site_name, i.outcome, i.note, i.officer, i.at, i.received_at,
+            case when p.inspection_id is null then null else json_build_object('width', p.width, 'height', p.height) end as photo
+       from inspections i join sites s on s.id = i.site_id left join inspection_photos p on p.inspection_id = i.id`;
+const inspection = (x: Inspection): Inspection => ({ ...x, at: iso(x.at), received_at: x.received_at ? iso(x.received_at) : null });
 
 export async function getRecentInspections(limit = 10): Promise<Inspection[]> {
-  const r = await q<Inspection>(
-    `select i.id, i.site_id, s.name as site_name, i.outcome, i.note, i.officer, i.at
-       from inspections i join sites s on s.id = i.site_id where s.ward_id=$1 order by i.at desc limit $2`,
-    [await ward(), limit],
-  );
-  return r.map((x) => ({ ...x, at: iso(x.at) }));
+  const r = await q<Inspection>(`${INSPECTION_SQL} where s.ward_id=$1 order by i.at desc, i.id desc limit $2`, [await ward(), limit]);
+  return r.map(inspection);
+}
+
+export async function getSiteInspections(siteId: string, limit = 10): Promise<Inspection[]> {
+  const r = await q<Inspection>(`${INSPECTION_SQL} where i.site_id=$1 order by i.at desc, i.id desc limit $2`, [siteId, limit]);
+  return r.map(inspection);
+}
+
+// The latest outcome logged today (IST) at each of the ward's sites.
+export async function getLoggedToday(): Promise<Record<string, { outcome: string; at: string }>> {
+  const r = await q<{ site_id: string; outcome: string; at: string }>(
+    `select distinct on (i.site_id) i.site_id, i.outcome, i.at
+       from inspections i join sites s on s.id = i.site_id
+      where s.ward_id=$1 and i.at >= (date_trunc('day', now() at time zone 'Asia/Kolkata') at time zone 'Asia/Kolkata')
+      order by i.site_id, i.at desc, i.id desc`,
+    [await ward()]);
+  return Object.fromEntries(r.map((x) => [x.site_id, { outcome: x.outcome, at: iso(x.at) }]));
+}
+
+export async function getInspectionPhoto(inspectionId: string): Promise<Buffer | null> {
+  const r = await q<{ jpeg: Buffer }>("select jpeg from inspection_photos where inspection_id=$1", [inspectionId]);
+  return r[0]?.jpeg ?? null;
 }
 
 // Actions on each site's open case that wait on the ward officer (route L1).

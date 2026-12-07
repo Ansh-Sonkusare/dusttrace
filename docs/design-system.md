@@ -51,7 +51,7 @@ Writing rules: sentence case everywhere. No all-caps eyebrows, no labels stacked
 
 - Card radius 18 px, inner items 14 px, small 10 px, pills and buttons fully round.
 - Active nav item is a white pill with black text.
-- App shell: 220 px left rail (logo, nav, team footer), 50 px top bar (ward, issued time, data-mode pill), content padding 22–24 px, 16 px gaps.
+- App shell: 220 px left rail (logo, nav, team footer), 50 px top bar (ward, issued time, data-mode pill), content padding 22–24 px, 16 px gaps. Under 760 px the rail becomes a scrolling row, and the top bar wraps and scrolls away with the page.
 - Overview grid: main column + 380 px side column; collapses to one column under 1100 px.
 - Stat tiles: big light numeral left, two-line description right.
 - Focus: 2 px amber outline, 2 px offset.
@@ -70,7 +70,7 @@ Writing rules: sentence case everywhere. No all-caps eyebrows, no labels stacked
 | `.meter` | Priority score as segments, one per component; upwind is the one amber segment, the rest are greys, with a key below |
 | Dust Score pill (Inspect today) | On a site the Dust Score moved: "Dust Score 31.5: inspect first" in the avoid tone, "Dust Score 86: fewer routine visits" in the go tone |
 | `.wards` | Ward switcher in the top bar: a pill-shaped segmented control; the current ward is bold on the panel colour, the other is grey text. Never amber, never a status colour |
-| `@media print` | Weekly report prints on white: rail, top bar and banner hidden, panels kept whole |
+| `@media print` | Weekly report and the officer's daily list print on white: rail, top bar, banner and `.no-print` hidden, panels and stops kept whole |
 | `.meter.split` | Data check: where the run's station hours came from. Measured is light grey `#C9C9CE`, filled from CAMS is amber `--dust-mark`, synthetic is dark grey `#4A4A50`; key below with percentages |
 | Public site page (`/s/[id]`) | No console rail; one 640 px column, phone first. Big light score numeral, band pill (Good go, Fair caution, Poor avoid), grey part bars, demo banner, 44 px report choices. Beside the score (stacked under 560 px): PM10 at the nearest real station as a second light numeral, with the station's name, distance, IST time and a Measured (plain) or Model-filled (dust) pill, and the line that it is not the site's own reading |
 | Public map (`/map`) | Same public column at 1100 px, ward switcher (`.wards`), the OpenFreeMap dark basemap with the ward boundary, one 34 px disc per scored site in its band colour with the score in black, a dashed white ring for demo sites; legend dots and a table, lowest score first, below |
@@ -82,6 +82,8 @@ Writing rules: sentence case everywhere. No all-caps eyebrows, no labels stacked
 | `PhotoReply` (`/cases`) | Under a waiting photo request: the file picker styled as on `ReportForm` (`.reply`), and three plain `.btn`s: "Received: shows a dust problem", "Received: site in order", "Not received". The photo is redrawn at 1280 px in the browser. A received photo shows as a `.thumb` beside what the officer found |
 | Case history and file (`/cases`) | Each case lists its states with the time each began (a numbered list in the side column) and links "Case file (JSON)" in the panel meta |
 | Fixes per cause (`/cases`) | `.tbl` with one row per fix and a column for all causes, then one per top cause: average change in PM10 with the number of checks in small grey, or "Not enough checks". Never coloured: a change is a number, not a status |
+| Officer app (`/officer`) | Phone first. `.sync` line on top: "N waiting to send" in bold, a plain line after it; it turns into the dust banner while offline and sticks to the top of the screen on phones. An outcome the server refuses stays on the phone in a "Not accepted" panel (dust bar, the reason, "Remove from this phone") until the officer removes it. With no signal the page is the copy kept for that ward: names and places only, under a dust banner saying so. `StopMap` (MapLibre, lighter than `DustMap`): white 28 px numbered discs (`.stop-pin`, black numerals) in visiting order, grey once logged today; the start is a small square ring; the route a white line at 55%; the ward boundary dashed as in `DustMap`. With no basemap (no signal) the map falls back to the panel colour and keeps outline, route and numbers. Each stop card repeats its number in a white disc (`.stop-no`), "Take a photo" as a round button (44 px, the file input hidden inside it) with a 96 × 72 px preview, a note, and four outcome buttons in a 2 × 2 grid (52 px, 12 px corners, neutral: an outcome is not a status); one tap logs it |
+| Officer's daily list (`/officer/print`) | One `.visit` block per stop: number, name, "(demo site, approximate position)" where it applies, rank, points and position, the top two reasons, open asks, outcome tick boxes (`.box`), a time blank and two ruled lines for the note. Prints to A4 (`@page officer-list`, 12 mm margins) on white |
 
 ## Charts
 
