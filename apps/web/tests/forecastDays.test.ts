@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dayHours, inputTrials, persistenceSentence, persistenceWins, stationDays, wardDays, weatherNote } from "../lib/forecastDays";
+import { dayHours, inputTrials, leftOutNote, persistenceSentence, persistenceWins, stationDays, wardDays, weatherNote } from "../lib/forecastDays";
 
 const issued = "2026-11-23T06:00:00.000Z"; // 11:30 IST
 const block = (station_id: string, day: number, p: number) => ({
@@ -103,5 +103,28 @@ describe("new forecast inputs on trial", () => {
       inRuns: false, verdict: "Off: not tried, no real construction site within 3 km of a station" });
     expect(inputTrials(change, { festival: false, upwind_sites: false }, "synthetic")[1].verdict)
       .toBe("Off: tried on synthetic data only, which can't switch it on");
+  });
+});
+
+describe("stations the run could not forecast", () => {
+  const at = "2026-11-23T13:00:00.000Z";
+  const late = (id: string, newest: string | null) => ({ station_id: id, newest, reason: "no_reading_at_issue_hour" as const });
+
+  it("says how many were left out of the forecast and why", () => {
+    expect(leftOutNote([late("a", "2026-11-23T08:00:00+00:00"), late("b", "2026-11-23T07:00:00+00:00"),
+      late("c", "2026-11-22T08:00:00+00:00"), late("d", null)], at)).toBe(
+      "4 more stations had no PM10 reading at the issue hour (newest 5 hours earlier), so they have no forecast and the ward average leaves them out.");
+    expect(leftOutNote([late("a", "2026-11-23T12:00:00+00:00")], at)).toBe(
+      "1 more station had no PM10 reading at the issue hour (newest 1 hour earlier), so it has no forecast and the ward average leaves it out.");
+  });
+
+  it("names a missing weather forecast as the reason when that was it", () => {
+    expect(leftOutNote([{ station_id: "a", newest: at, reason: "no_weather_forecast" }], at)).toBe(
+      "1 more station had no weather forecast to run on, so it has no forecast and the ward average leaves it out.");
+  });
+
+  it("says nothing when every station was forecast, or for runs from before the list was kept", () => {
+    expect(leftOutNote([], at)).toBeNull();
+    expect(leftOutNote(undefined, at)).toBeNull();
   });
 });

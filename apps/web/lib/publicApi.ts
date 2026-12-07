@@ -3,7 +3,7 @@ import type { Status } from "./queries";
 // Scores. Shapes are explicit so nothing personal or internal leaks: no receptor names, people counts,
 // officer notes or citizen reports. Pure, so they're unit-tested.
 
-import { lastHour, persistenceWins, weatherNote } from "./forecastDays";
+import { lastHour, leftOutNote, persistenceWins, weatherNote, type LeftOut } from "./forecastDays";
 
 export const API_LIMIT = 120; // requests per hour per address
 export const apiRateLimit = (lastHour: number): "ok" | "too_many" => (lastHour >= API_LIMIT ? "too_many" : "ok");
@@ -12,7 +12,8 @@ const r1 = (x: number) => Math.round(x * 10) / 10;
 
 interface RunLike {
   id: number; issued_at: string; data_mode: string; model: string;
-  metrics: { newest_real_reading?: string | null; filled?: { stations: number; hours: number }; forecast_hours?: number; weather_hours?: number };
+  metrics: { newest_real_reading?: string | null; filled?: { stations: number; hours: number }; forecast_hours?: number; weather_hours?: number;
+             stations?: string[]; stations_left_out?: LeftOut[] };
 }
 
 export function publicForecast(run: RunLike, points: { ts: string; pm10: number; pm10_lo: number; pm10_hi: number; p_exceed: number }[], ward: string,
@@ -27,6 +28,11 @@ export function publicForecast(run: RunLike, points: { ts: string; pm10: number;
     data_mode: run.data_mode,
     newest_real_reading: run.metrics.newest_real_reading ?? null,
     filled_stations: run.metrics.filled?.stations ?? 0,
+    // The stations the forecast covers, and those it has no forecast for, with why. Null for runs before this was recorded,
+    // whose station list also held stations without a forecast.
+    stations: run.metrics.stations_left_out ? run.metrics.stations?.length ?? null : null,
+    stations_left_out: run.metrics.stations_left_out ?? null,
+    stations_note: leftOutNote(run.metrics.stations_left_out, run.issued_at),
     model: run.model,
     units: "µg/m³",
     sources: ["CPCB stations via OpenAQ", "Copernicus CAMS via Open-Meteo (fills feed gaps, flagged)", "Open-Meteo weather"],

@@ -53,7 +53,8 @@ def parse_locations(payload: dict) -> list[dict]:
 
 
 def parse_hours(payload: dict) -> pd.DataFrame:
-    """Hourly sensor values -> frame of (ts, value). ts is the start of the hour, UTC."""
+    """Hourly sensor values -> frame of (ts, value). ts is the period's start floored to the UTC hour: CPCB's
+    periods start on the half hour, so a value stored at T covers T+0:30 to T+1:30 UTC (`plume.READING_TO_WEATHER`)."""
     rows = []
     for r in payload.get("results") or []:
         period = r.get("period") or {}

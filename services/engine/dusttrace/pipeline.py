@@ -243,11 +243,15 @@ def run(conn, settings: Settings) -> dict:
     if data_mode == "live" and rd["filled"].astype(bool).any():
         data_mode = "filled"  # real stations, recent hours from corrected CAMS
     audits, bench, hot = audit_sensors(conn, ward_id, rd, wx, t0)
-    used = rd[rd["filled"].astype(bool)]
+    # The stations the forecast covers: the model learns from every active one, but forecasts only those it can start from.
+    stations = sorted(set(fc["station_id"]) - {"ward"})
+    left_out = stations_left_out(rd, [s for s in active if s not in stations], t0)
+    behind = rd[rd["station_id"].isin(stations)]
+    used = behind[behind["filled"].astype(bool)]
     fill_info["stations"] = int(used["station_id"].nunique())
     fill_info["hours"] = int(used.groupby("station_id").size().max()) if len(used) else 0
-    metrics = {**model.metrics, "stations": list(active), "audit": bench, "newest_real_reading": newest_real,
-               "filled": fill_info, "inputs": verify_mod.input_shares(rd, t0),
+    metrics = {**model.metrics, "stations": stations, "stations_left_out": left_out, "audit": bench,
+               "newest_real_reading": newest_real, "filled": fill_info, "inputs": verify_mod.input_shares(behind, t0),
                "forecast_hours": settings.forecast_hours, "forecast_inputs": inputs_on,
                # Hours after t0 with a weather forecast. The PM10 forecast stops where it does.
                "weather_hours": int(wx["ts"].between(t0 + pd.Timedelta(hours=1), t0 + pd.Timedelta(hours=settings.forecast_hours)).sum()),
@@ -272,7 +276,7 @@ def run(conn, settings: Settings) -> dict:
     plans = exposure.plan(hours)
     db.write_site_hours(conn, run_id, hours, plans)
     db.write_exposure_avoided(conn, run_id, plans)
-    ranked, lines = rank_sites(conn, ward_id, sites, list(active), future, ward_fc, audits)
+    ranked, lines = rank_sites(conn, ward_id, sites, stations, future, ward_fc, audits)
     db.write_ranking(conn, run_id, ranked)
     db.write_trajectories(conn, run_id, lines)
     known = sites.set_index("id")["sensor_known"].to_dict()
@@ -294,7 +298,7 @@ def run(conn, settings: Settings) -> dict:
     counts = pd.Series([h.status for h in hours]).value_counts().to_dict()
     ward_days = daily[daily["station_id"] == "ward"]
     return {"run_id": run_id, "issued_at": t0.isoformat(), "data_mode": data_mode,
-            "metrics": metrics, "window_counts": counts, "stations": list(active),
+            "metrics": metrics, "window_counts": counts, "stations": stations,
             "sensor_trust": {a.site_id: a.score for a in audits},
             "ward_days": [{"day": int(r.day), "from": r.starts_at.isoformat(), "to": r.ends_at.isoformat(),
                            "p_24h_mean_above_100": round(float(r.p_exceed), 3)} for r in ward_days.itertuples()]}
@@ -595,12 +599,12 @@ def verify_actions(conn, ward_id: str, now: pd.Timestamp) -> dict:
     for aid, cid, site_id, action, at, lat, lon in todo:
         start = pd.Timestamp(at).floor("h")
         end = start + pd.Timedelta(hours=effect.WINDOW_H)
-        wd = db.read_frame(conn, """select ts, wind_dir from weather_hourly where ward_id=%s and ts > %s and ts < %s
+        wd = db.read_frame(conn, """select ts, wind_dir from weather_hourly where ward_id=%s and ts > %s and ts <= %s
                                      order by ts""", (ward_id, (start - pd.Timedelta(days=effect.LOOKBACK_DAYS + 1)).to_pydatetime(),
                                                       end.to_pydatetime()))
         wd["ts"] = pd.to_datetime(wd["ts"], utc=True)
         wind = wd.set_index("ts")["wind_dir"].astype(float)
-        w_now = wind[(wind.index >= start) & (wind.index < end)]
+        w_now = effect.window_wind(wind, start, end)
         site = (float(lat), float(lon))
         near = sorted((effect.km(site, (float(s[2]), float(s[3]))), s) for s in monitors)
         downwind = [s for d, s in near if d <= effect.REACH_KM and len(w_now)
@@ -961,6 +965,16 @@ def anchor(rd: pd.DataFrame, now: pd.Timestamp) -> tuple[pd.Timestamp, pd.Index]
         if len(active):
             break
     return t0, active
+
+
+def stations_left_out(rd: pd.DataFrame, ids: list[str], t0: pd.Timestamp) -> list[dict]:
+    """Active stations the run has no forecast for, each with its newest PM10 hour and why: a forecast starts from the
+    station's reading at the issue hour, so without one there is none; with one, the weather forecast was missing."""
+    ok = rd[rd["station_id"].isin(ids)].dropna(subset=["pm10"])
+    newest = ok.groupby("station_id")["ts"].max()
+    return [{"station_id": sid, "newest": newest[sid].isoformat() if sid in newest else None,
+             "reason": "no_weather_forecast" if sid in newest and newest[sid] >= t0 else "no_reading_at_issue_hour"}
+            for sid in sorted(ids)]
 
 
 def _mode(wx_any, wx_all, rd_any, rd_all) -> str:

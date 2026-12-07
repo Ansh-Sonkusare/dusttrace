@@ -214,8 +214,23 @@ def test_only_measured_wind_counts_never_a_forecast_or_synthetic_wind():
     assert attribution.measured_exceedances([UP], [STATION], rd, measured_wx(is_forecast=True), NOW)["up"] == []
     assert attribution.measured_exceedances([UP], [STATION], rd, measured_wx(synthetic=True), NOW)["up"] == []
     gap = measured_wx()
-    gap = gap[gap["ts"] != NOW - pd.Timedelta(hours=5)]  # no measured weather that hour: not guessed
+    gap = gap[gap["ts"] != NOW - pd.Timedelta(hours=4)]  # no measured weather in that hour's middle: not guessed
     assert attribution.measured_exceedances([UP], [STATION], rd, gap, NOW)["up"] == []
+
+
+def test_a_station_hour_is_read_in_the_wind_at_its_middle():
+    # Issue #66: a station hour stored at T is CPCB's hour from T+0:30 to T+1:30 UTC (OpenAQ's period starts on the
+    # half hour and ingest floors it), and Open-Meteo's wind at T is the wind at that instant: the hour's is T+1.
+    hour = NOW - pd.Timedelta(hours=5)
+    east = measured_wx(deg=270.0)  # from the west, blowing UP's dust away from the station ...
+    east.loc[east["ts"] == hour + pd.Timedelta(hours=1), "wind_dir"] = 90.0  # ... but from the east mid-hour
+    out = attribution.measured_exceedances([UP], [STATION], readings([5]), east, NOW)["up"]
+    assert [(h["ts"], h["wind_dir"]) for h in out] == [(hour, 90)]
+    west = measured_wx()
+    west.loc[west["ts"] == hour + pd.Timedelta(hours=1), "wind_dir"] = 270.0
+    assert attribution.measured_exceedances([UP], [STATION], readings([5]), west, NOW)["up"] == []
+    # The newest hour waits for the measured weather in its middle; a forecast never stands in for it.
+    assert attribution.measured_exceedances([UP], [STATION], readings([0]), measured_wx(), NOW)["up"] == []
 
 
 def test_a_light_wind_hour_blames_no_site():

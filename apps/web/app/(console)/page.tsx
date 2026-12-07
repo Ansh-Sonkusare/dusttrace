@@ -7,6 +7,7 @@ import { getAcceptedAvoided, getAlerts, getKpis, getLatestRun, getPlumes, getRec
 import { EXPOSURE_DEFINITION, fmtExposure, moveText } from "@/lib/exposure";
 import { kpiTiles } from "@/lib/kpi";
 import { dataNotice } from "@/lib/notice";
+import { leftOutNote } from "@/lib/forecastDays";
 import { buildMapHours, spans } from "@/lib/mapHours";
 import { spanText } from "@/lib/format";
 
@@ -26,6 +27,7 @@ export default async function Overview() {
   ]);
   const hours = buildMapHours(windows, plumes, wx, lines);
   const notice = dataNotice(run.data_mode, run.metrics.newest_real_reading, run.issued_at, run.metrics.filled?.stations ?? 0);
+  const leftOut = leftOutNote(run.metrics.stations_left_out, run.issued_at);
 
   const nextAvoid = sites.flatMap((s) =>
     spans(windows.filter((w) => w.site_id === s.id)).filter((sp) => sp.status === "avoid").slice(0, 1).map((sp) => ({ site: s, sp })),
@@ -49,6 +51,7 @@ export default async function Overview() {
           <section className="panel" aria-label="Plume map">
             <div className="ph"><h2>Plume map</h2><span className="meta">Gaussian plume and air paths to the stations, hourly</span></div>
             <DustMap center={[ward.center_lon, ward.center_lat]} boundary={ward.boundary} sites={sites} receptors={receptors} stations={stations} nodes={nodes} hours={hours} />
+            {leftOut && <p className="small muted" style={{ margin: 0, padding: "0 18px 16px" }}>The map shows the {stations.length} {stations.length === 1 ? "station" : "stations"} this run forecast. {leftOut}</p>}
           </section>
           <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           <section className="panel" aria-label="Exposure avoided">
@@ -77,7 +80,7 @@ export default async function Overview() {
               {alerts.length === 0 ? <p className="small muted">No alerts in this run.</p> : (
                 <ul className="list">
                   {alerts.slice(0, 6).map((a) => {
-                    const body = (<><span className="bar" style={{ background: ALERT_TONE[a.kind] }} /><div><div className="hd"><b>{a.title}</b></div><p>{a.action}</p></div></>);
+                    const body = (<><span className="bar" style={{ background: ALERT_TONE[a.kind] }} /><div><div className="hd"><b>{a.title}</b>{a.demo && <span className="pill">Demo</span>}</div><p>{a.action}</p></div></>);
                     const href = a.case_id ? "/cases" : a.site_id ? `/sites/${a.site_id}` : null;  // a node alert is about a place, not a site
                     return <li key={a.id}>{href ? <Link href={href} className="item">{body}</Link> : <div className="item">{body}</div>}</li>;
                   })}
@@ -96,7 +99,7 @@ export default async function Overview() {
                       <Link href={`/sites/${site.id}`} className="item">
                         <span className="bar" style={{ background: "var(--avoid)" }} />
                         <div>
-                          <div className="hd"><b>{siteLabel(site.id, site.name)}</b></div>
+                          <div className="hd"><b>{siteLabel(site.id, site.name)}</b>{site.demo && <span className="pill">Demo</span>}</div>
                           <div className="small" style={{ marginTop: 2 }}>Avoid {spanText(sp.from, sp.to)}</div>
                           <p>{sp.rows[0].reason}</p>
                           <p style={{ color: "var(--text)" }}>{moveText(sp)}</p>

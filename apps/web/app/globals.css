@@ -110,9 +110,9 @@ h1 { font: 600 30px/1.1 var(--f-ui); letter-spacing: -0.025em; margin: 0; }
 .strip.tall i { height: 34px; }
 
 .list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-.item { border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; display: grid; grid-template-columns: 4px 1fr; gap: 0 12px; background: rgba(255, 255, 255, 0.02); }
+.item { border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; display: grid; grid-template-columns: 4px minmax(0, 1fr); gap: 0 12px; background: rgba(255, 255, 255, 0.02); }
 .item .bar { border-radius: 4px; }
-.item .hd { display: flex; gap: 8px; align-items: baseline; font-size: 12.5px; color: var(--text-3); }
+.item .hd { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; font-size: 12.5px; color: var(--text-3); }
 .item .hd b { color: var(--text); font-size: 13.5px; }
 .item p { margin: 4px 0 0; font-size: 13px; color: var(--text-2); }
 

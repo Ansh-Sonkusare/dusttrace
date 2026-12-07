@@ -110,10 +110,10 @@ export default async function SitePage({ params }: { params: Promise<{ id: strin
               <div className="ph"><h2>Who the plume reaches</h2></div>
               <div className="pb">
                 {exposures.length === 0 ? <p className="small muted">No receptor gets more than 15 µg/m³ from this site.</p> : (
-                  <table className="tbl"><thead><tr><th>Place</th><th>Hours</th><th>Peak added</th></tr></thead>
+                  <div className="scroll-x"><table className="tbl"><thead><tr><th>Place</th><th>Hours</th><th>Peak added</th></tr></thead>
                     <tbody>{exposures.map((e) => (
                       <tr key={e.receptor_id}><td>{e.name}</td><td className="tab">{e.hours}</td><td className="tab">{Math.round(e.peak)}</td></tr>
-                    ))}</tbody></table>
+                    ))}</tbody></table></div>
                 )}
               </div>
             </section>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canAnswerPhoto, fixTable, parsePhotoReply } from "../lib/cases";
+import { canAnswerPhoto, caseSite, fixTable, parsePhotoReply } from "../lib/cases";
 
 const form = (o: Record<string, string>) => {
   const f = new FormData();
@@ -65,5 +65,19 @@ describe("did the fixes work, per cause", () => {
     expect(t.causes).toEqual(["truck_trackout", "dry_excavation"]);
     expect(t.rows.map((r) => r.action)).toEqual(["SCHEDULE_MIST", "ORDER_WHEEL_WASH"]);
     expect(fixTable([])).toEqual({ causes: [], rows: [] });
+  });
+});
+
+describe("how the Cases page names a case's site", () => {
+  it("marks the demo sites A–F as demo, as Sites and Inspect today do", () => {
+    for (const id of ["A", "B", "C", "D", "E", "F"]) {
+      expect(caseSite({ site_id: id, site_name: "Tower demolition, Chakala", demo: true })).toEqual(
+        { label: `${id} · Tower demolition, Chakala`, tag: "Demo" });
+    }
+  });
+
+  it("names a real site without a demo tag", () => {
+    expect(caseSite({ site_id: "osm-way-554967617", site_name: "Metro Casting Yard", demo: false })).toEqual(
+      { label: "Metro Casting Yard", tag: null });
   });
 });

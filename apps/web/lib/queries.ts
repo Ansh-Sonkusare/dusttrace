@@ -2,7 +2,7 @@ import { q, ward } from "./db";
 import type { AuditBench } from "./audit";
 import { nodeStatus } from "./node";
 import { groupReports, PLACE_DAYS, type Place } from "./places";
-import type { DayRow, InputChange } from "./forecastDays";
+import type { DayRow, InputChange, LeftOut } from "./forecastDays";
 import type { StationPmRow } from "./stationPm";
 import { FIX_ACTIONS, type FixRow } from "./cases";
 import type { MarkCount } from "./photoLabel";
@@ -25,7 +25,8 @@ export interface Run {
     coverage_10_90?: number;
     holdout_rows?: number;
     train_rows?: number;
-    stations?: string[];
+    stations?: string[];  // the stations the run forecast
+    stations_left_out?: LeftOut[];
     audit?: AuditBench;
     newest_real_reading?: string | null;
     filled?: { stations: number; hours: number; corrections?: Record<string, { slope: number; intercept: number; mae: number; hours: number }> };
@@ -286,7 +287,7 @@ export interface CaseAction {
   reply: PhotoReplyRow | null;
 }
 export interface CaseRow {
-  id: number; site_id: string; site_name: string; ward_id: string; state: string; triggers: string[]; signals: string[];
+  id: number; site_id: string; site_name: string; demo: boolean; ward_id: string; state: string; triggers: string[]; signals: string[];
   hypotheses: [string, number][]; what_changed: string | null; stop_reason: string | null;
   opened_at: string; updated_at: string; actions: CaseAction[]; history: { state: string; at: string }[];
 }
@@ -294,7 +295,7 @@ export interface CaseRow {
 // Open cases (F12) with their actions, photo replies and state history, the ones waiting on an officer first.
 export async function getOpenCases(): Promise<CaseRow[]> {
   const rows = await q<CaseRow>(
-    `select c.id, c.site_id, s.name as site_name, s.ward_id, c.state, c.triggers, c.signals, c.hypotheses, c.what_changed,
+    `select c.id, c.site_id, s.name as site_name, s.demo, s.ward_id, c.state, c.triggers, c.signals, c.hypotheses, c.what_changed,
             c.stop_reason, c.opened_at, c.updated_at,
             coalesce((select json_agg(to_jsonb(a) || jsonb_build_object('reply',
                        (select jsonb_build_object('received', r.received, 'finding', r.finding, 'answered_at', r.answered_at,
@@ -488,12 +489,13 @@ export async function getLastAcceptance(siteId: string): Promise<{ accepted_at: 
   return r[0] ? { ...r[0], accepted_at: iso(r[0].accepted_at) } : null;
 }
 
-export interface AlertRow { id: number; kind: "critical" | "action" | "node" | "receptor" | "sensor"; site_id: string | null; case_id: number | null; title: string; action: string }
+export interface AlertRow { id: number; kind: "critical" | "action" | "node" | "receptor" | "sensor"; site_id: string | null; case_id: number | null; title: string; action: string; demo: boolean }
 
 export async function getAlerts(runId: number): Promise<AlertRow[]> {
   return q<AlertRow>(
-    `select id, kind, site_id, case_id, title, action from alerts where run_id=$1
-      order by array_position(array['node','critical','action','receptor','sensor'], kind), site_id, node_id`,
+    `select a.id, a.kind, a.site_id, a.case_id, a.title, a.action, coalesce(s.demo, false) as demo
+       from alerts a left join sites s on s.id = a.site_id where a.run_id=$1
+      order by array_position(array['node','critical','action','receptor','sensor'], a.kind), a.site_id, a.node_id`,
     [runId],
   );
 }
@@ -596,7 +598,7 @@ export async function getLatestDataCheck(): Promise<DataCheck | null> {
 }
 
 export interface Verification {
-  id: number; site_id: string; site_name: string; action: string; station: string | null; window_start: string;
+  id: number; site_id: string; site_name: string; demo: boolean; action: string; station: string | null; window_start: string;
   during: number | null; baseline: number | null; change_pct: number | null; days: number;
   verdict: "drop" | "no_drop" | "insufficient"; note: string | null;
 }
@@ -604,7 +606,7 @@ export interface Verification {
 // sent in the ward, with its case's top cause (as it stood when checked, else now) and its check, for fixes per cause.
 export async function getVerifications(limit = 12): Promise<{ recent: Verification[]; fixes: FixRow[] }> {
   const recent = await q<Verification>(
-    `select v.id, v.site_id, s.name as site_name, v.action, st.name as station, v.window_start, v.during, v.baseline,
+    `select v.id, v.site_id, s.name as site_name, s.demo, v.action, st.name as station, v.window_start, v.during, v.baseline,
             v.change_pct, v.days, v.verdict, v.note
        from verifications v join sites s on s.id = v.site_id left join stations st on st.id = v.station_id
       where s.ward_id=$1 order by v.checked_at desc, v.id desc limit $2`, [await ward(), limit]);

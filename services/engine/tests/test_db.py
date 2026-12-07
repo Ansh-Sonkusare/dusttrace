@@ -8,7 +8,7 @@ import psycopg
 import pytest
 import pandas as pd
 
-from dusttrace import agent, db, pipeline
+from dusttrace import agent, audit, db, pipeline
 
 
 def one(conn, sql, params=()):
@@ -134,6 +134,25 @@ def test_fresh_real_station_replaces_the_samples(conn, settings):
     out = pipeline.run(conn, settings)
     assert out["stations"] == ["openaq-1"]
     assert out["data_mode"] == "mixed"  # real readings, synthetic weather
+
+
+def test_the_run_lists_only_the_stations_it_forecast_and_says_why_others_were_left_out(conn, settings):
+    pipeline.ingest(conn, settings, mode="synthetic", days=60)
+    _real_station(conn, hours_ago_newest=0)
+    db.upsert_station(conn, {"id": "openaq-2", "name": "Late station", "source": "openaq", "lat": 19.12, "lon": 72.87}, "K-East")
+    late = pd.date_range(end=pipeline.now_hour() - pd.Timedelta(hours=3), periods=24 * 30, freq="h", tz="UTC")
+    db.write_readings(conn, pd.DataFrame({"station_id": "openaq-2", "ts": late, "pm10": 80.0, "pm25": 35.0}), synthetic=False)
+    out = pipeline.run(conn, settings)
+    forecast = {r[0] for r in conn.execute("select distinct station_id from forecasts where run_id=%s and station_id <> 'ward'",
+                                           (out["run_id"],)).fetchall()}
+    assert forecast == {"openaq-1"}  # no reading at the issue hour, nothing to start the forecast from
+    assert out["stations"] == out["metrics"]["stations"] == ["openaq-1"]
+    assert out["metrics"]["stations_left_out"] == [{"station_id": "openaq-2", "newest": late[-1].isoformat(),
+                                                    "reason": "no_reading_at_issue_hour"}]
+    assert out["metrics"]["inputs"]["hours"] == 24 * 7  # the week behind the forecast: openaq-1's hours only
+    lines = {r[0] for r in conn.execute("select distinct station_id from back_trajectories where run_id=%s",
+                                        (out["run_id"],)).fetchall()}
+    assert lines <= {"openaq-1"}  # the map draws air paths only to the stations it shows
 
 
 def test_osm_schools_and_hospitals_replace_the_demo_ones(conn):
@@ -1368,8 +1387,12 @@ def test_a_school_node_above_100_in_its_last_complete_hour_is_one_node_alert_and
     assert action.startswith("Tell the school to close windows and run purifiers")
 
 
-def _photo_request(conn, settings):
-    """Site A has a monitor and gets a D8 notice on station attribution alone, so D1 asks the site for a photo."""
+def _photo_request(conn, settings, monkeypatch):
+    """Site A has a monitor and gets a D8 notice on station attribution alone, so D1 asks the site for a photo.
+
+    D4 reads the site sensor over the latest working hours (08-19 IST), so on the wall clock A's simulated
+    sensor adds "site sensor" as a second line for half the day, and D1 asks for nothing. Held quiet here."""
+    monkeypatch.setattr(audit, "hot_hours", lambda *a, **k: {})
     pipeline.ingest(conn, settings, mode="synthetic", days=60)
     _works_upwind_of_a_station(conn, days_ago=[1, 3, 5])
     pipeline.run(conn, settings)
@@ -1392,8 +1415,8 @@ def _case_note(conn, site):
     return one(conn, "select state, signals, what_changed from cases where site_id=%s and closed_at is null", (site,))
 
 
-def test_a_photo_marked_received_counts_as_evidence_on_the_next_run(conn, settings):
-    aid = _photo_request(conn, settings)
+def test_a_photo_marked_received_counts_as_evidence_on_the_next_run(conn, settings, monkeypatch):
+    aid = _photo_request(conn, settings, monkeypatch)
     assert ("ISSUE_NOTICE", "D8") not in _case_actions(conn, "A")
     _reply(conn, aid, "problem")
     pipeline.run(conn, settings)
@@ -1404,8 +1427,8 @@ def test_a_photo_marked_received_counts_as_evidence_on_the_next_run(conn, settin
     assert "site photo" in signals and state == "APPROVAL_ROUTING" and "shows a dust problem" in changed
 
 
-def test_a_photo_marked_not_received_escalates_under_d7_and_nothing_is_assumed(conn, settings):
-    aid = _photo_request(conn, settings)
+def test_a_photo_marked_not_received_escalates_under_d7_and_nothing_is_assumed(conn, settings, monkeypatch):
+    aid = _photo_request(conn, settings, monkeypatch)
     with pytest.raises(psycopg.errors.CheckViolation):  # a reply marked received always carries the photo itself
         conn.execute("""insert into evidence_replies (action_id, received, finding, answered_by)
                         values (%s, true, 'problem', 'test')""", (aid,))
@@ -1418,8 +1441,8 @@ def test_a_photo_marked_not_received_escalates_under_d7_and_nothing_is_assumed(c
     assert "site photo" not in signals and "marked REQUEST_SITE_PHOTO not received and none was assumed" in changed
 
 
-def test_a_photo_request_nobody_answers_still_expires_under_d7(conn, settings):
-    aid = _photo_request(conn, settings)
+def test_a_photo_request_nobody_answers_still_expires_under_d7(conn, settings, monkeypatch):
+    aid = _photo_request(conn, settings, monkeypatch)
     conn.execute("update case_actions set deadline = now() - interval '1 hour' where id=%s", (aid,))
     conn.commit()
     pipeline.run(conn, settings)
@@ -1455,9 +1478,9 @@ def test_every_case_keeps_its_states_in_time_order_and_exports_in_the_prd_shape(
     assert casefile.export(conn, cid + 1000) is None
 
 
-def test_a_received_photo_is_in_the_case_file_with_its_finding(conn, settings):
+def test_a_received_photo_is_in_the_case_file_with_its_finding(conn, settings, monkeypatch):
     from dusttrace import casefile
-    aid = _photo_request(conn, settings)
+    aid = _photo_request(conn, settings, monkeypatch)
     _reply(conn, aid, "in_order")
     cid = one(conn, "select case_id from case_actions where id=%s", (aid,))[0]
     req = next(a for a in casefile.export(conn, cid)["next_best_actions"]["final"] if a["action"] == "REQUEST_SITE_PHOTO")

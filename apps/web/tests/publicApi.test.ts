@@ -49,6 +49,17 @@ describe("public API", () => {
     expect(publicForecast(run, [], "K-East").note).toBeNull();
   });
 
+  it("forecast says how many stations it covers, and which were left out and why", () => {
+    const left = [{ station_id: "openaq-2", newest: "2026-10-12T05:00:00+00:00", reason: "no_reading_at_issue_hour" as const }];
+    const f = publicForecast({ ...run, metrics: { ...run.metrics, stations_left_out: left } }, [], "K-East");
+    expect(f.stations).toBe(1);
+    expect(f.stations_left_out).toEqual(left);
+    expect(f.stations_note).toBe(
+      "1 more station had no PM10 reading at the issue hour (newest 3 hours earlier), so it has no forecast and the ward average leaves it out.");
+    const old = publicForecast(run, [], "K-East");  // before the list was kept, a run's stations could include unforecast ones
+    expect([old.stations, old.stations_left_out, old.stations_note]).toEqual([null, null, null]);
+  });
+
   it("windows are per site and hour, without receptor names or people counts", () => {
     const w = publicWindows([{ site_id: "osm-way-1", ts: "2026-10-12T09:00:00.000Z", status: "avoid", exposed_people: 900, sensitive_hit: true,
       reason: "Plume reaches Marol Maternity Home" }], [{ id: "osm-way-1", name: "Metro Casting Yard", demo: false, source: "osm", lat: 19.1, lon: 72.8 }]);

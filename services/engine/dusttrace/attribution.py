@@ -190,9 +190,9 @@ def measured_exceedances(sites: list[dict], stations: list[dict], readings: pd.D
     The plume is the one the Safe-Work Windows use, so it is zero upwind of the site and fades within a
     kilometre or two. A station more than REACH_M from a site never speaks for it, and an hour several sites
     could explain goes only to those adding at least SHARE of the largest increment (`shared_with` counts the
-    others). Synthetic and CAMS-filled readings never count, nor do forecast, synthetic or light-wind weather
-    hours; an hour without measured weather is skipped, not guessed. Pass `local_exceedances` first to keep
-    city-wide haze out.
+    others). An hour's weather is the measured instant in its middle (`plume.by_station_hour`). Synthetic and
+    CAMS-filled readings never count, nor do forecast, synthetic or light-wind weather hours; an hour without
+    measured weather is skipped, not guessed. Pass `local_exceedances` first to keep city-wide haze out.
     """
     out: dict[str, list[dict]] = {s["id"]: [] for s in sites}
     start = (now + IST).normalize() - pd.Timedelta(days=days - 1) - IST
@@ -201,7 +201,7 @@ def measured_exceedances(sites: list[dict], stations: list[dict], readings: pd.D
     if "filled" in rd:
         rd = rd[~rd["filled"].astype(bool)]
     w = wx[~wx["synthetic"].astype(bool) & ~wx["is_forecast"].astype(bool) & (wx["ts"] <= now)]
-    w = w.dropna(subset=["wind_speed", "wind_dir", "blh"]).set_index("ts")
+    w = plume.by_station_hour(w.dropna(subset=["wind_speed", "wind_dir", "blh"])).set_index("ts")
     by_id = {s["id"]: s for s in stations}
     src = [(s, plume.emission_g_s(float(s["area_m2"]), s["activity"]), math.sqrt(float(s["area_m2"]))) for s in sites]
     for r in rd.sort_values(["ts", "station_id"]).itertuples():
