@@ -1561,6 +1561,36 @@ def test_only_a_verified_report_s_photo_label_informs_the_cause_and_never_enforc
     assert not any(a["action"] == "ORDER_COVER_DEBRIS" for a in earlier["C"]["actions"])
 
 
+def test_alerts_go_to_phones_once_and_a_failed_send_is_retried_next_run(conn):
+    # Issue #92: free channels (ntfy, Telegram). Each alert goes once a day per channel; a failure is kept and retried.
+    import httpx
+
+    from dusttrace import alerts, notify
+
+    calls = []
+    status = {"code": 500}
+
+    def handle(req):
+        calls.append(req)
+        return httpx.Response(status["code"], json={})
+    client = httpx.Client(transport=httpx.MockTransport(handle))
+    env = {"DUSTTRACE_NTFY_TOPIC": "dt-test"}
+    rows = [alerts.Alert("critical", "A", None, "A · Metro: spike", "Call the site manager.")]
+    today = pd.Timestamp("2026-12-08").date()
+
+    out = notify.deliver(conn, "K-East", rows, client=client, env=env, today=today)
+    assert out == {"sent": 0, "failed": 1}
+    assert one(conn, "select ok, channel, detail from alert_deliveries")[:2] == (False, "ntfy:dt-test")
+    status["code"] = 200
+    assert notify.deliver(conn, "K-East", rows, client=client, env=env, today=today) == {"sent": 1, "failed": 0}
+    assert notify.deliver(conn, "K-East", rows, client=client, env=env, today=today) == {"sent": 0, "failed": 0}
+    assert one(conn, "select count(*), bool_and(ok) from alert_deliveries") == (1, True)
+    demo = one(conn, "select demo from sites where id='A'")[0]
+    assert json.loads(calls[-1].content)["title"].startswith("Demo site · ") == demo
+    assert notify.deliver(conn, "K-East", rows, client=client, env={}, today=today) == {"sent": 0, "failed": 0}
+    assert db.alert_channels(conn, "K-East") == ["ntfy:dt-test"]
+
+
 def test_open_cases_get_an_explanation_once_until_their_decision_changes(conn, settings):
     # Issue #93: Claude explains each open case; it isn't asked again until the case's decision changes.
     import json as _json

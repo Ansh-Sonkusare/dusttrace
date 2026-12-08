@@ -605,6 +605,14 @@ def write_alerts(conn, run_id: int, rows) -> None:
                         [(run_id, a.kind, a.site_id, a.case_id, a.node_id, a.title, a.action) for a in rows])
 
 
+def alert_channels(conn, ward_id: str, hours: int = 24) -> list[str]:
+    """The channels that sent this ward an alert in the last `hours` (issue #92)."""
+    return [r[0] for r in conn.execute(
+        """select distinct channel from alert_deliveries
+            where ward_id=%s and ok and at > now() - make_interval(hours => %s) order by channel""",
+        (ward_id, hours)).fetchall()]
+
+
 def write_dust_scores(conn, run_id: int, scores: dict) -> None:
     with conn.cursor() as cur:
         cur.executemany(

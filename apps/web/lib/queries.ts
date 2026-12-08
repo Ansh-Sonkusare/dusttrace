@@ -503,6 +503,14 @@ export async function getAlerts(runId: number): Promise<AlertRow[]> {
   );
 }
 
+// Channels that sent this ward an alert in the last 24 h (issue #92).
+export async function getAlertChannels(): Promise<string[]> {
+  const r = await q<{ channel: string }>(
+    "select distinct channel from alert_deliveries where ward_id=$1 and ok and at > now() - interval '24 hours' order by channel",
+    [await ward()]);
+  return r.map((x) => x.channel);
+}
+
 // Raw numbers behind the overview KPI tiles (F11).
 export async function getKpis(run: Run): Promise<import("./kpi").KpiRaw> {
   const r = await q<{ spike: number | null; holding: number; untrusted: number; decisions: number; reports: number }>(

@@ -76,7 +76,7 @@ export default async function CasesPage() {
       <main className="view">
         <div>
           <h1>Cases</h1>
-          <p className="lede">Every trigger opens a case. The Dust Response Agent weighs the likely cause and picks actions under dust rules D1–D10, each with who has to approve it. It never takes enforcement on one signal alone, never assumes a reply, and a stop-work order is only ever a recommendation. Alerts are logged, not sent, in this prototype.</p>
+          <p className="lede">Every trigger opens a case. The Dust Response Agent weighs the likely cause and picks actions under dust rules D1–D10, each with who has to approve it. It never takes enforcement on one signal alone, never assumes a reply, and a stop-work order is only ever a recommendation. Alerts go to phones over free channels (ntfy, Telegram) when they are set up; otherwise they are logged, not sent.</p>
         </div>
         {cases.length === 0 ? <section className="panel"><div className="pb"><p className="small muted">No open cases. Nothing triggered in the latest run.</p></div></section> : cases.map((c) => {
           const final = c.actions.filter((a) => a.phase === "final");

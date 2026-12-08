@@ -4,7 +4,10 @@ name: Hourly forecast
 # Needs repository secrets:
 #   DATABASE_URL     Supabase pooler connection string (Settings > Database)
 #   OPENAQ_API_KEY   free key from https://explore.openaq.org/register
-# Optional:
+# Optional, to send alerts to phones for free (issue #92):
+#   DUSTTRACE_NTFY_TOPIC                 a hard-to-guess ntfy.sh topic; subscribe to it in the free ntfy app
+#   TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID  a bot from @BotFather and the chat it posts to
+#   DUSTTRACE_CONSOLE_URL                the console's address, so a tap on an alert opens its case
 #   ANTHROPIC_API_KEY  Claude writes a plain-language note for each open case whose decision changed (issue #93)
 # Disabled until DATABASE_URL is set, so forks and fresh clones don't fail every hour.
 
@@ -37,6 +40,10 @@ jobs:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       DUSTTRACE_WARD: ${{ matrix.ward }}
       OPENAQ_API_KEY: ${{ secrets.OPENAQ_API_KEY }}
+      DUSTTRACE_NTFY_TOPIC: ${{ secrets.DUSTTRACE_NTFY_TOPIC }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      DUSTTRACE_CONSOLE_URL: ${{ secrets.DUSTTRACE_CONSOLE_URL }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
     defaults:
       run:
