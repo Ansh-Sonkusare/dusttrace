@@ -25,6 +25,11 @@ describe("console password", () => {
     expect(isPublicPath("/officer")).toBe(false);
   });
 
+  it("opens a site's QR code, which only points at its public page, so it can be printed from any phone", () => {
+    expect(isPublicPath("/api/qr/D")).toBe(true);
+    expect(isPublicPath("/api/qr/D/x")).toBe(false);
+  });
+
   it("keeps residents' photos and the report inbox behind the password", () => {
     for (const p of ["/api/photos/12", "/api/report/photo/12", "/resident-reports"]) {
       expect(isPublicPath(p)).toBe(false);
