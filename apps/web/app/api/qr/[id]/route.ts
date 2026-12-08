@@ -2,7 +2,7 @@ import { type NextRequest } from "next/server";
 import { getSite } from "@/lib/queries";
 import { siteQrSvg } from "@/lib/qr";
 
-// QR code for the site's LED board, pointing at its public page. Behind the console password.
+// QR code for the site's LED board, pointing at its public page. Public, like that page.
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   if (!(await getSite(id))) return new Response("Unknown site", { status: 404 });

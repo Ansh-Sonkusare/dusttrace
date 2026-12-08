@@ -4,9 +4,10 @@
 // read-only public API (/api/public/v1/…) stay open. Residents' photos (/api/photos/…) may show people, so
 // they stay behind the password, as do officers' inspection photos. The officer app's offline script
 // (/officer-sw.js) holds no ward data; it is open so the phone can always fetch it. The offline demo's
-// basemap (/offline/…, OpenStreetMap tiles) is as public as the map library.
+// basemap (/offline/…, OpenStreetMap tiles) is as public as the map library. A site's QR code (/api/qr/…) only
+// encodes its public page, so it is open too, for printing the board from any phone.
 
-const PUBLIC = [/^\/s\//, /^\/map$/, /^\/report-dust$/, /^\/plan\//, /^\/api\/report$/, /^\/api\/public\/v1\//, /^\/api\/node$/, /^\/_next\//, /^\/maplibre\//, /^\/offline\//, /^\/favicon\.ico$/, /^\/officer-sw\.js$/];
+const PUBLIC = [/^\/s\//, /^\/map$/, /^\/report-dust$/, /^\/plan\//, /^\/api\/report$/, /^\/api\/qr\/[^/]+$/, /^\/api\/public\/v1\//, /^\/api\/node$/, /^\/_next\//, /^\/maplibre\//, /^\/offline\//, /^\/favicon\.ico$/, /^\/officer-sw\.js$/];
 
 export type AuthResult = "ok" | "challenge" | "misconfigured";
 
