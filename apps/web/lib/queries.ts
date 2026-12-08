@@ -290,6 +290,7 @@ export interface CaseRow {
   id: number; site_id: string; site_name: string; demo: boolean; ward_id: string; state: string; triggers: string[]; signals: string[];
   hypotheses: [string, number][]; what_changed: string | null; stop_reason: string | null;
   opened_at: string; updated_at: string; actions: CaseAction[]; history: { state: string; at: string }[];
+  explanation: { text: import("./cases").Explanation; model: string; at: string } | null;
 }
 
 // Open cases (F12) with their actions, photo replies and state history, the ones waiting on an officer first.
@@ -303,7 +304,9 @@ export async function getOpenCases(): Promise<CaseRow[]> {
                           from evidence_replies r where r.action_id = a.id)) order by a.phase desc, a.id)
                         from case_actions a where a.case_id = c.id), '[]') as actions,
             coalesce((select json_agg(json_build_object('state', h.state, 'at', h.at) order by h.at, h.id)
-                        from case_states h where h.case_id = c.id), '[]') as history
+                        from case_states h where h.case_id = c.id), '[]') as history,
+            (select json_build_object('text', e.text, 'model', e.model, 'at', e.at)
+               from case_explanations e where e.case_id = c.id) as explanation
        from cases c join sites s on s.id = c.site_id
       where c.closed_at is null and s.ward_id=$1
       order by (select count(*) from case_actions a where a.case_id = c.id and a.status='proposed') desc, c.site_id`,

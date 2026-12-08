@@ -1589,3 +1589,34 @@ def test_alerts_go_to_phones_once_and_a_failed_send_is_retried_next_run(conn):
     assert json.loads(calls[-1].content)["title"].startswith("Demo site · ") == demo
     assert notify.deliver(conn, "K-East", rows, client=client, env={}, today=today) == {"sent": 0, "failed": 0}
     assert db.alert_channels(conn, "K-East") == ["ntfy:dt-test"]
+
+
+def test_open_cases_get_an_explanation_once_until_their_decision_changes(conn, settings):
+    # Issue #93: Claude explains each open case; it isn't asked again until the case's decision changes.
+    import json as _json
+    from types import SimpleNamespace
+
+    from dusttrace import explain
+
+    pipeline.ingest(conn, settings, mode="synthetic", days=60)
+    pipeline.run(conn, settings)
+    open_cases = one(conn, "select count(*) from cases c join sites s on s.id=c.site_id where c.closed_at is null and s.ward_id='K-East'")[0]
+    assert open_cases > 0
+    calls = []
+
+    def create(**kw):
+        calls.append(kw)
+        return SimpleNamespace(stop_reason="end_turn", model="claude-opus-5-5", content=[SimpleNamespace(type="text", text=_json.dumps(
+            {"headline": "h", "what_happened": "w", "likely_cause": "l", "done_so_far": "d", "needs_you": "n"}))])
+    client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=create)))
+
+    got = explain.explain_cases(conn, "K-East", client, limit=2)
+    assert got == {"written": min(2, open_cases), "failed": 0}
+    row = one(conn, "select text->>'headline', model from case_explanations limit 1")
+    assert row == ("h", "claude-opus-5-5")
+    explain.explain_cases(conn, "K-East", client, limit=50)
+    n = len(calls)
+    assert n == open_cases
+    assert explain.explain_cases(conn, "K-East", client, limit=50) == {"written": 0, "failed": 0}  # nothing changed
+    assert len(calls) == n
+    assert explain.explain_cases(conn, "K-East", None) == {"written": 0, "failed": 0}  # no key: nothing asked

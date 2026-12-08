@@ -62,3 +62,13 @@ export function fixTable(rows: FixRow[]): FixTable {
 // that Sites and Inspect today show.
 export const caseSite = (c: { site_id: string; site_name: string; demo: boolean }) =>
   ({ label: siteLabel(c.site_id, c.site_name), tag: c.demo ? "Demo" : null });
+
+// Claude's note on a case (issue #93), in reading order; the headline is shown on its own.
+export interface Explanation { headline: string; what_happened: string; likely_cause: string; done_so_far: string; needs_you: string }
+const PARTS: [keyof Explanation, string][] = [
+  ["what_happened", "What happened"], ["likely_cause", "Likely cause"], ["done_so_far", "Done so far"], ["needs_you", "Needs you"],
+];
+export function explanationParts(e: Explanation | null): [string, string][] {
+  if (!e) return [];
+  return PARTS.filter(([k]) => e[k]?.trim()).map(([k, label]) => [label, e[k]]);
+}

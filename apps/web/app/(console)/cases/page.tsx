@@ -3,7 +3,7 @@ import TopBar from "@/components/TopBar";
 import NoRun from "@/components/Empty";
 import PhotoReply from "@/components/PhotoReply";
 import { decideAction } from "@/lib/actions";
-import { caseSite, fixTable, type FixCell } from "@/lib/cases";
+import { caseSite, explanationParts, fixTable, type FixCell } from "@/lib/cases";
 import { getLatestRun, getOpenCases, getVerifications, getWard, type CaseAction } from "@/lib/queries";
 import { ACTION_LABEL, CAUSE_LABEL, caseId, dayHour, ROUTE_LABEL, STATE_LABEL, STATUS_WORD } from "@/lib/format";
 
@@ -87,6 +87,13 @@ export default async function CasesPage() {
                 <h2><SiteName c={c} href={`/sites/${c.site_id}`} /></h2>
                 <span className="meta">{caseId(c.id, c.ward_id)} · opened {dayHour(c.opened_at)} · <span className="pill">{STATE_LABEL[c.state] ?? c.state}</span> · <a href={`/api/cases/${c.id}`} download>Case file (JSON)</a></span>
               </div>
+              {c.explanation && (
+                <div className="pb" style={{ paddingBottom: 0 }}>
+                  <p style={{ margin: "0 0 6px" }}><b>{c.explanation.text.headline}</b></p>
+                  {explanationParts(c.explanation.text).map(([label, text]) => <p key={label} className="small" style={{ margin: "0 0 6px" }}><b>{label}:</b> {text}</p>)}
+                  <p className="small muted" style={{ margin: "0 0 4px" }}>Written by AI ({c.explanation.model}) from this case file, {dayHour(c.explanation.at)}. The actions below are the record; check against them.</p>
+                </div>
+              )}
               <div className="pb grid-case">
                 <div>
                   <p className="small muted" style={{ margin: "0 0 8px" }}>Why: {c.triggers.map((t) => t.replaceAll("_", " ")).join(", ")}. Evidence: {c.signals.join(", ") || "none yet"}.</p>
