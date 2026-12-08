@@ -4,6 +4,8 @@ name: Hourly forecast
 # Needs repository secrets:
 #   DATABASE_URL     Supabase pooler connection string (Settings > Database)
 #   OPENAQ_API_KEY   free key from https://explore.openaq.org/register
+# Optional:
+#   ANTHROPIC_API_KEY  Claude writes a plain-language note for each open case whose decision changed (issue #93)
 # Disabled until DATABASE_URL is set, so forks and fresh clones don't fail every hour.
 
 on:
@@ -35,6 +37,7 @@ jobs:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       DUSTTRACE_WARD: ${{ matrix.ward }}
       OPENAQ_API_KEY: ${{ secrets.OPENAQ_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
     defaults:
       run:
         working-directory: services/engine

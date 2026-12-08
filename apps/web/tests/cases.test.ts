@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { canAnswerPhoto, caseSite, fixTable, parsePhotoReply } from "../lib/cases";
+import { explanationParts } from "../lib/cases";
 
 const form = (o: Record<string, string>) => {
   const f = new FormData();
@@ -79,5 +80,16 @@ describe("how the Cases page names a case's site", () => {
   it("names a real site without a demo tag", () => {
     expect(caseSite({ site_id: "osm-way-554967617", site_name: "Metro Casting Yard", demo: false })).toEqual(
       { label: "Metro Casting Yard", tag: null });
+  });
+});
+
+describe("the plain-language note (issue #93)", () => {
+  it("lists the parts in reading order with plain labels and skips empty ones", () => {
+    expect(explanationParts({ headline: "h", what_happened: "w", likely_cause: "", done_so_far: "d", needs_you: "n" })).toEqual([
+      ["What happened", "w"], ["Done so far", "d"], ["Needs you", "n"],
+    ]);
+  });
+  it("gives nothing for a missing note", () => {
+    expect(explanationParts(null)).toEqual([]);
   });
 });

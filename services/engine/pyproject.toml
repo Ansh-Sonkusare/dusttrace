@@ -12,6 +12,7 @@ dependencies = [
   "psycopg[binary]>=3.1",
   "rasterio>=1.4",
   "scipy>=1.11",
+  "anthropic>=2.18,<3",  # case explanations (issue #93); only called with ANTHROPIC_API_KEY
 ]
 
 [project.optional-dependencies]

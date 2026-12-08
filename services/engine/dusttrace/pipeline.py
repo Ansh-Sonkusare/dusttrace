@@ -12,7 +12,7 @@ import pandas as pd
 
 from psycopg.types.json import Jsonb
 
-from . import agent, alerts, attribution, audit, backtest as bt, db, dust_score, fill, forecast, windows
+from . import agent, alerts, explain, attribution, audit, backtest as bt, db, dust_score, fill, forecast, windows
 from . import effect, exposure, geo, housing, signature, verify as verify_mod
 from .config import Settings, load_seed
 from .sources import cams, ohsome, openaq, openmeteo, overpass, synthetic
@@ -294,6 +294,7 @@ def run(conn, settings: Settings) -> dict:
     conn.execute("update runs set metrics = metrics || %s where id=%s", (Jsonb(metrics_extra), run_id))
     db.write_alerts(conn, run_id, alerts.derive(states, db.school_node_hours(conn, ward_id, now_hour())))
     conn.commit()
+    log.info("case explanations: %s", explain.explain_cases(conn, ward_id, explain.client_from_env()))  # issue #93
 
     counts = pd.Series([h.status for h in hours]).value_counts().to_dict()
     ward_days = daily[daily["station_id"] == "ward"]
