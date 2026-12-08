@@ -3,13 +3,14 @@ import { siteLabel } from "@/lib/sites";
 import DustMap from "@/components/DustMap";
 import NoRun from "@/components/Empty";
 import Link from "next/link";
-import { getAcceptedAvoided, getAlerts, getKpis, getLatestRun, getPlumes, getReceptors, getSites, getNodes, getStations, getTrajectories, getWard, getWardExposure, getWardForecast, getWeather, getWindows } from "@/lib/queries";
+import { getAcceptedAvoided, getAlertChannels, getAlerts, getKpis, getLatestRun, getPlumes, getReceptors, getSites, getNodes, getStations, getTrajectories, getWard, getWardExposure, getWardForecast, getWeather, getWindows } from "@/lib/queries";
 import { EXPOSURE_DEFINITION, fmtExposure, moveText } from "@/lib/exposure";
 import { kpiTiles } from "@/lib/kpi";
 import { dataNotice } from "@/lib/notice";
 import { leftOutNote } from "@/lib/forecastDays";
 import { buildMapHours, spans } from "@/lib/mapHours";
 import { spanText } from "@/lib/format";
+import { alertDelivery } from "@/lib/alertChannels";
 
 export const dynamic = "force-dynamic";
 
@@ -20,11 +21,12 @@ export default async function Overview() {
   const [ward, run] = await Promise.all([getWard(), getLatestRun()]);
   if (!ward || !run) return (<><TopBar ward={ward} run={run} /><main className="view"><NoRun /></main></>);
 
-  const [fc, windows, plumes, wx, sites, receptors, stations, kpis, alerts, nodes, ex, accepted, lines] = await Promise.all([
+  const [fc, windows, plumes, wx, sites, receptors, stations, kpis, alerts, nodes, ex, accepted, lines, sentVia] = await Promise.all([
     getWardForecast(run.id), getWindows(run.id), getPlumes(run.id), getWeather(run.issued_at),
     getSites(), getReceptors(), getStations(run.metrics.stations), getKpis(run), getAlerts(run.id), getNodes(),
-    getWardExposure(run.id), getAcceptedAvoided(), getTrajectories(run.id),
+    getWardExposure(run.id), getAcceptedAvoided(), getTrajectories(run.id), getAlertChannels(),
   ]);
+  const delivery = alertDelivery(sentVia);
   const hours = buildMapHours(windows, plumes, wx, lines);
   const notice = dataNotice(run.data_mode, run.metrics.newest_real_reading, run.issued_at, run.metrics.filled?.stations ?? 0);
   const leftOut = leftOutNote(run.metrics.stations_left_out, run.issued_at);
@@ -75,7 +77,7 @@ export default async function Overview() {
             </div>
           </section>
           <section className="panel" aria-label="Alerts">
-            <div className="ph"><h2>Alerts</h2><span className="meta">Logged, not sent</span></div>
+            <div className="ph"><h2>Alerts</h2><span className="meta">{delivery.meta}</span></div>
             <div className="pb">
               {alerts.length === 0 ? <p className="small muted">No alerts in this run.</p> : (
                 <ul className="list">
@@ -87,6 +89,7 @@ export default async function Overview() {
                 </ul>
               )}
               {alerts.length > 6 && <p className="small muted" style={{ margin: "8px 0 0" }}>{alerts.length - 6} more on the Cases page.</p>}
+              {delivery.ntfyTopic && <p className="small muted" style={{ margin: "8px 0 0" }}>Get them on your phone: install the free ntfy app and subscribe to <a href={`https://ntfy.sh/${delivery.ntfyTopic}`} target="_blank" rel="noreferrer">{delivery.ntfyTopic}</a>.</p>}
             </div>
           </section>
           <section className="panel" aria-label="Next hold periods">

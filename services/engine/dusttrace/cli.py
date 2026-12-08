@@ -38,7 +38,7 @@ import sys
 
 import pandas as pd
 
-from . import casefile, db, offline, photos, pipeline, retention
+from . import casefile, db, notify, offline, photos, pipeline, retention
 from .config import REPO_ROOT, WARDS, load_seed, load_settings
 
 
@@ -67,6 +67,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("discover")
     sub.add_parser("verify")
     sub.add_parser("label-photos")
+    sub.add_parser("notify-test", help="send one test alert on each free channel that is set (issue #92)")
     pr = sub.add_parser("prune", help="delete old runs' detail that nothing reads (issue #84)")
     pr.add_argument("--detail-days", type=int, default=3, help="plumes and exposures of runs older than this")
     pr.add_argument("--window-days", type=int, default=14, help="Safe-Work Windows of runs older than this")
@@ -109,6 +110,10 @@ def main(argv: list[str] | None = None) -> int:
         got = offline.restore(args.file, args.into)
         print(f"restored {args.file} into {got['database']}: {got['tables']} tables, PostGIS in {got['postgis_schema']}, "
               f"migrations applied {got['migrations_applied'] or 'none'}; latest runs {json.dumps(got['latest_runs'])}")
+        return 0
+    if args.cmd == "notify-test":
+        for line in notify.test_message():
+            print("notify:", line)
         return 0
     if args.cmd == "basemap":
         got = offline.fetch_basemap(args.out)
