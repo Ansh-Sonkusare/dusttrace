@@ -1,6 +1,7 @@
 // Cases (PRD F12): the officer's answer to a photo request, and which fix works for which cause. Pure, unit-tested.
 import type { Parsed } from "./officer";
 import { siteLabel } from "./sites";
+import { ACTION_LABEL, CAUSE_LABEL, caseId, ROUTE_LABEL, STATE_LABEL, STATUS_WORD } from "./format";
 
 export const PHOTO_REPLY = {
   problem: "Received: shows a dust problem",
@@ -72,3 +73,26 @@ export function explanationParts(e: Explanation | null): [string, string][] {
   if (!e) return [];
   return PARTS.filter(([k]) => e[k]?.trim()).map(([k, label]) => [label, e[k]]);
 }
+
+// Search on Cases (issue #98): one lower-case text per case, holding what the page shows about it, so a query finds
+// a case by number (DT-KE-0176 or 176), site, Demo, state, trigger, rule, action, likely cause or the AI note.
+export interface SearchableCase {
+  id: number; site_id: string; site_name: string; demo: boolean; ward_id: string; state: string; triggers: string[];
+  signals: string[]; hypotheses: [string, number][]; what_changed: string | null; stop_reason: string | null;
+  actions: { action: string; rule: string; route: string; status: string }[];
+  explanation: { text: Explanation } | null;
+}
+export function caseHaystack(c: SearchableCase): string {
+  const words = (t: string) => t.replaceAll("_", " ");
+  return [
+    caseId(c.id, c.ward_id), String(c.id), c.site_id, c.site_name, siteLabel(c.site_id, c.site_name), c.demo ? "demo" : "",
+    words(c.state), STATE_LABEL[c.state] ?? "", ...c.triggers.map(words), ...c.signals.map(words),
+    ...c.hypotheses.flatMap(([k]) => [words(k), CAUSE_LABEL[k] ?? ""]),
+    ...c.actions.flatMap((a) => [a.rule, words(a.action), ACTION_LABEL[a.action] ?? "",
+      ROUTE_LABEL[a.route as keyof typeof ROUTE_LABEL] ?? "", STATUS_WORD[a.status] ?? a.status]),
+    c.what_changed ?? "", c.stop_reason ?? "", ...(c.explanation ? Object.values(c.explanation.text) : []),
+  ].join("\n").toLowerCase();
+}
+export const searchWords = (q: string) => q.toLowerCase().split(/\s+/).filter(Boolean);
+// Every word must appear; no words matches every case.
+export const matchesQuery = (haystack: string, words: string[]) => words.every((w) => haystack.includes(w));

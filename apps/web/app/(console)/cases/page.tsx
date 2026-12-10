@@ -3,7 +3,7 @@ import TopBar from "@/components/TopBar";
 import NoRun from "@/components/Empty";
 import PhotoReply from "@/components/PhotoReply";
 import { decideAction } from "@/lib/actions";
-import { caseSite, explanationParts, fixTable, type FixCell } from "@/lib/cases";
+import { caseHaystack, caseSite, explanationParts, fixTable, matchesQuery, searchWords, type FixCell } from "@/lib/cases";
 import { getLatestRun, getOpenCases, getVerifications, getWard, type CaseAction } from "@/lib/queries";
 import { ACTION_LABEL, CAUSE_LABEL, caseId, dayHour, ROUTE_LABEL, STATE_LABEL, STATUS_WORD } from "@/lib/format";
 
@@ -64,11 +64,14 @@ function Fix({ c }: { c: FixCell }) {
   return <td className="tab" title={extra}>{pct(c.mean)} <span className="small muted">{c.n} {c.n === 1 ? "check" : "checks"}</span></td>;
 }
 
-export default async function CasesPage() {
-  const [ward, run] = await Promise.all([getWard(), getLatestRun()]);
+export default async function CasesPage({ searchParams }: { searchParams: Promise<{ q?: string | string[] }> }) {
+  const [ward, run, params] = await Promise.all([getWard(), getLatestRun(), searchParams]);
+  const query = (Array.isArray(params.q) ? params.q[0] : params.q ?? "").slice(0, 200).trim();
   if (!ward || !run) return (<><TopBar ward={ward} run={run} /><main className="view"><NoRun /></main></>);
   const [cases, checks] = await Promise.all([getOpenCases(), getVerifications()]);
   const fixes = fixTable(checks.fixes);
+  const words = searchWords(query);
+  const shown = cases.filter((c) => matchesQuery(caseHaystack(c), words));
 
   return (
     <>
@@ -78,7 +81,16 @@ export default async function CasesPage() {
           <h1>Cases</h1>
           <p className="lede">Every trigger opens a case. The Dust Response Agent weighs the likely cause and picks actions under dust rules D1–D10, each with who has to approve it. It never takes enforcement on one signal alone, never assumes a reply, and a stop-work order is only ever a recommendation. Alerts go to phones over free channels (ntfy, Telegram) when they are set up; otherwise they are logged, not sent.</p>
         </div>
-        {cases.length === 0 ? <section className="panel"><div className="pb"><p className="small muted">No open cases. Nothing triggered in the latest run.</p></div></section> : cases.map((c) => {
+        {cases.length > 0 && (
+          <form method="get" className="search" role="search">
+            <input type="search" name="q" defaultValue={query} placeholder="Search cases: site, case number, trigger, rule, action" aria-label="Search cases" />
+            <button className="btn">Search</button>
+            {query && <span className="small muted">{shown.length} of {cases.length} open cases · <Link href="/cases">Clear</Link></span>}
+          </form>
+        )}
+        {cases.length === 0 ? <section className="panel"><div className="pb"><p className="small muted">No open cases. Nothing triggered in the latest run.</p></div></section>
+          : shown.length === 0 ? <section className="panel"><div className="pb"><p className="small muted">No open case matches “{query}”. Try a site name, a case number such as 176, or a trigger such as resident report.</p></div></section>
+          : shown.map((c) => {
           const final = c.actions.filter((a) => a.phase === "final");
           const [top, second] = c.hypotheses;
           return (
