@@ -129,3 +129,19 @@ describe("searching cases (issue #98)", () => {
     expect(matchesQuery(caseHaystack({ ...c, demo: false }), ["demo"])).toBe(false);
   });
 });
+
+import { splitActions, triggerLabel } from "../lib/cases";
+
+describe("reading a case at a glance", () => {
+  it("names every trigger in plain words, and falls back to the code in words", () => {
+    expect(triggerLabel("citizen_report")).toBe("Resident report");
+    expect(triggerLabel("satellite_find")).toBe("Satellite: new bare ground");
+    expect(triggerLabel("something_new")).toBe("Something new");
+  });
+  it("puts the actions waiting on an officer first and folds the rest away", () => {
+    const a = (id: number, status: string) => ({ id, status });
+    const { decide, done } = splitActions([a(1, "done"), a(2, "proposed"), a(3, "sent"), a(4, "requested"), a(5, "proposed")]);
+    expect(decide.map((x) => x.id)).toEqual([2, 4, 5]);
+    expect(done.map((x) => x.id)).toEqual([1, 3]);
+  });
+});

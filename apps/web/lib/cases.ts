@@ -86,7 +86,7 @@ export function caseHaystack(c: SearchableCase): string {
   const words = (t: string) => t.replaceAll("_", " ");
   return [
     caseId(c.id, c.ward_id), String(c.id), c.site_id, c.site_name, siteLabel(c.site_id, c.site_name), c.demo ? "demo" : "",
-    words(c.state), STATE_LABEL[c.state] ?? "", ...c.triggers.map(words), ...c.signals.map(words),
+    words(c.state), STATE_LABEL[c.state] ?? "", ...c.triggers.flatMap((t) => [words(t), triggerLabel(t)]), ...c.signals.map(words),
     ...c.hypotheses.flatMap(([k]) => [words(k), CAUSE_LABEL[k] ?? ""]),
     ...c.actions.flatMap((a) => [a.rule, words(a.action), ACTION_LABEL[a.action] ?? "",
       ROUTE_LABEL[a.route as keyof typeof ROUTE_LABEL] ?? "", STATUS_WORD[a.status] ?? a.status]),
@@ -96,3 +96,18 @@ export function caseHaystack(c: SearchableCase): string {
 export const searchWords = (q: string) => q.toLowerCase().split(/\s+/).filter(Boolean);
 // Every word must appear; no words matches every case.
 export const matchesQuery = (haystack: string, words: string[]) => words.every((w) => haystack.includes(w));
+
+// Triggers in plain words, for the pills on Cases and for search.
+export const TRIGGER_LABEL: Record<string, string> = {
+  forecast_spike: "Forecast spike", receptor_downwind: "School or hospital downwind", site_exceedance: "Site monitor high",
+  sensor_audit: "Monitor under audit", unsensored_site: "No monitor", repeat_exceedance: "Repeat exceedances",
+  citizen_report: "Resident report", node_at_school_or_hospital: "Node at a school or hospital",
+  satellite_find: "Satellite: new bare ground", dry_windy: "Dry and windy", evidence_overdue: "Evidence overdue",
+};
+export const triggerLabel = (t: string) => TRIGGER_LABEL[t] ?? (t.charAt(0).toUpperCase() + t.slice(1)).replaceAll("_", " ");
+
+// What waits on an officer (a decision, or a photo request to answer) comes first; the rest is the record.
+export function splitActions<T extends { status: string }>(actions: T[]): { decide: T[]; done: T[] } {
+  const waiting = (a: T) => a.status === "proposed" || a.status === "requested";
+  return { decide: actions.filter(waiting), done: actions.filter((a) => !waiting(a)) };
+}

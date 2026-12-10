@@ -3,7 +3,7 @@ import TopBar from "@/components/TopBar";
 import NoRun from "@/components/Empty";
 import PhotoReply from "@/components/PhotoReply";
 import { decideAction } from "@/lib/actions";
-import { caseHaystack, caseSite, explanationParts, fixTable, matchesQuery, searchWords, type FixCell } from "@/lib/cases";
+import { caseHaystack, caseSite, explanationParts, fixTable, matchesQuery, searchWords, splitActions, triggerLabel, type FixCell } from "@/lib/cases";
 import { getLatestRun, getOpenCases, getVerifications, getWard, type CaseAction } from "@/lib/queries";
 import { ACTION_LABEL, CAUSE_LABEL, caseId, dayHour, ROUTE_LABEL, STATE_LABEL, STATUS_WORD } from "@/lib/format";
 
@@ -58,6 +58,17 @@ function ActionRow({ a }: { a: CaseAction }) {
   );
 }
 
+// One line per action already taken or sent: the record, folded away under the decisions.
+function DoneRow({ a }: { a: CaseAction }) {
+  return (
+    <li>
+      <span className="dn-what"><b>{ACTION_LABEL[a.action] ?? a.action}</b> <span className="muted">{a.rule} · {ROUTE_LABEL[a.route]}</span></span>
+      <span className={`pill ${TONE[a.status] ?? ""}`}>{STATUS_WORD[a.status] ?? a.status}</span>
+      <span className="dn-why muted">{a.reason}</span>
+    </li>
+  );
+}
+
 function Fix({ c }: { c: FixCell }) {
   const extra = `${c.sent} sent${c.unmeasured ? `, ${c.unmeasured} without enough readings` : ""}`;
   if (c.mean === null) return <td className="muted" title={extra}>Not enough checks{c.sent ? <span className="small"> ({extra})</span> : null}</td>;
@@ -72,6 +83,7 @@ export default async function CasesPage({ searchParams }: { searchParams: Promis
   const fixes = fixTable(checks.fixes);
   const words = searchWords(query);
   const shown = cases.filter((c) => matchesQuery(caseHaystack(c), words));
+  const needYou = shown.reduce((n, c) => n + splitActions(c.actions.filter((a) => a.phase === "final")).decide.length, 0);
 
   return (
     <>
@@ -83,45 +95,78 @@ export default async function CasesPage({ searchParams }: { searchParams: Promis
         </div>
         {cases.length > 0 && (
           <form method="get" className="search" role="search">
-            <input type="search" name="q" defaultValue={query} placeholder="Search cases: site, case number, trigger, rule, action" aria-label="Search cases" />
+            <input type="search" name="q" defaultValue={query} placeholder="Search: site, case number, trigger, rule" aria-label="Search cases" />
             <button className="btn">Search</button>
             {query && <span className="small muted">{shown.length} of {cases.length} open cases · <Link href="/cases">Clear</Link></span>}
           </form>
         )}
         {cases.length === 0 ? <section className="panel"><div className="pb"><p className="small muted">No open cases. Nothing triggered in the latest run.</p></div></section>
           : shown.length === 0 ? <section className="panel"><div className="pb"><p className="small muted">No open case matches “{query}”. Try a site name, a case number such as 176, or a trigger such as resident report.</p></div></section>
-          : shown.map((c) => {
-          const final = c.actions.filter((a) => a.phase === "final");
+          : (
+          <section className="panel">
+            <div className="ph"><h2>Open cases</h2><span className="meta">{needYou} waiting on you · the ones with decisions come first</span></div>
+            <div className="scroll-x"><table className="tbl case-index">
+              <thead><tr><th>Case</th><th>Site</th><th>Why it opened</th><th>State</th><th>Needs you</th></tr></thead>
+              <tbody>
+                {shown.map((c) => {
+                  const n = splitActions(c.actions.filter((a) => a.phase === "final")).decide.length;
+                  return (
+                    <tr key={c.id}>
+                      <td className="tab"><a href={`#case-${c.id}`}>{caseId(c.id, c.ward_id)}</a></td>
+                      <td><SiteName c={c} /></td>
+                      <td><span className="chips">{c.triggers.map((t) => <span key={t} className="pill">{triggerLabel(t)}</span>)}</span></td>
+                      <td className="muted">{STATE_LABEL[c.state] ?? c.state}</td>
+                      <td>{n ? <span className="pill dust">{n} to decide</span> : <span className="muted">–</span>}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table></div>
+          </section>
+        )}
+        {shown.map((c) => {
+          const { decide, done } = splitActions(c.actions.filter((a) => a.phase === "final"));
           const [top, second] = c.hypotheses;
           return (
-            <section key={c.id} className="panel">
+            <section key={c.id} id={`case-${c.id}`} className="panel case">
               <div className="ph">
                 <h2><SiteName c={c} href={`/sites/${c.site_id}`} /></h2>
                 <span className="meta">{caseId(c.id, c.ward_id)} · opened {dayHour(c.opened_at)} · <span className="pill">{STATE_LABEL[c.state] ?? c.state}</span> · <a href={`/api/cases/${c.id}`} download>Case file (JSON)</a></span>
               </div>
-              {c.explanation && (
-                <div className="pb" style={{ paddingBottom: 0 }}>
-                  <p style={{ margin: "0 0 6px" }}><b>{c.explanation.text.headline}</b></p>
-                  {explanationParts(c.explanation.text).map(([label, text]) => <p key={label} className="small" style={{ margin: "0 0 6px" }}><b>{label}:</b> {text}</p>)}
-                  <p className="small muted" style={{ margin: "0 0 4px" }}>Written by AI ({c.explanation.model}) from this case file, {dayHour(c.explanation.at)}. The actions below are the record; check against them.</p>
+              <div className="pb">
+                <div className="chips" style={{ marginBottom: 14 }}>
+                  <span className="small muted">Why it opened</span>
+                  {c.triggers.map((t) => <span key={t} className="pill">{triggerLabel(t)}</span>)}
+                  <span className="small muted">· Evidence: {c.signals.join(", ") || "none yet"}</span>
                 </div>
-              )}
+                {c.explanation && (
+                  <div className="note">
+                    <p className="note-hd">{c.explanation.text.headline}</p>
+                    <dl>{explanationParts(c.explanation.text).map(([label, text]) => <div key={label}><dt>{label}</dt><dd>{text}</dd></div>)}</dl>
+                    <p className="small muted" style={{ margin: "10px 0 0" }}>Written by AI ({c.explanation.model}) from this case file, {dayHour(c.explanation.at)}. The actions below are the record; check against them.</p>
+                  </div>
+                )}
+              </div>
               <div className="pb grid-case">
                 <div>
-                  <p className="small muted" style={{ margin: "0 0 8px" }}>Why: {c.triggers.map((t) => t.replaceAll("_", " ")).join(", ")}. Evidence: {c.signals.join(", ") || "none yet"}.</p>
-                  <ul className="list">{final.map((a) => <ActionRow key={a.id} a={a} />)}</ul>
+                  <p className="sub">{decide.length ? `Needs your decision (${decide.length})` : "Nothing waits on you"}</p>
+                  {decide.length > 0 && <ul className="list">{decide.map((a) => <ActionRow key={a.id} a={a} />)}</ul>}
+                  {done.length > 0 && (
+                    <details className="done">
+                      <summary>Already done or sent to the site ({done.length})</summary>
+                      <ul>{done.map((a) => <DoneRow key={a.id} a={a} />)}</ul>
+                    </details>
+                  )}
                 </div>
-                <div className="small">
-                  <p style={{ margin: "0 0 6px" }}><b>Likely cause</b></p>
-                  <p className="muted" style={{ margin: "0 0 12px" }}>
-                    {top ? `${CAUSE_LABEL[top[0]] ?? top[0]} ${Math.round(top[1] * 100)}%` : "–"}
-                    {second ? `, then ${CAUSE_LABEL[second[0]] ?? second[0]} ${Math.round(second[1] * 100)}%` : ""}
-                  </p>
-                  <p style={{ margin: "0 0 6px" }}><b>What changed</b></p>
-                  <p className="muted" style={{ margin: "0 0 12px" }}>{c.what_changed}</p>
-                  <p style={{ margin: "0 0 6px" }}><b>Next</b></p>
-                  <p className="muted" style={{ margin: "0 0 12px" }}>{c.stop_reason}</p>
-                  <p style={{ margin: "0 0 6px" }}><b>History</b></p>
+                <div className="small side">
+                  <p className="sub">Likely cause</p>
+                  <p className="big">{top ? `${CAUSE_LABEL[top[0]] ?? top[0]} ${Math.round(top[1] * 100)}%` : "–"}</p>
+                  {second && <p className="muted" style={{ margin: "0 0 14px" }}>then {CAUSE_LABEL[second[0]] ?? second[0]} {Math.round(second[1] * 100)}%</p>}
+                  <p className="sub">What changed</p>
+                  <p className="muted">{c.what_changed}</p>
+                  <p className="sub">Next</p>
+                  <p className="muted">{c.stop_reason}</p>
+                  <p className="sub">History</p>
                   <ol className="muted" style={{ margin: 0, paddingLeft: 18 }}>{c.history.map((h, i) => <li key={i}>{STATE_LABEL[h.state] ?? h.state}, <span className="tab">{dayHour(h.at)}</span></li>)}</ol>
                 </div>
               </div>
