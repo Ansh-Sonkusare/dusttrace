@@ -1,26 +1,26 @@
 import { notFound } from "next/navigation";
 import Logo from "@/components/Logo";
 import WindowStrip from "@/components/WindowStrip";
-import { acceptPlan } from "@/lib/actions";
-import { mistSchedule, planNotices, planSecret, verifySite } from "@/lib/plan";
+import { acceptPlan, markSiteDone } from "@/lib/actions";
+import { askedOfSite, mistSchedule, planNotices, planSecret, verifySite } from "@/lib/plan";
 import { fmtExposure, moveText, planGain } from "@/lib/exposure";
 import { spans } from "@/lib/mapHours";
-import { getLastAcceptance, getLatestRun, getSite, getWindows } from "@/lib/queries";
-import { dayHour, hhmm, istHour, spanText, STATUS_LABEL } from "@/lib/format";
+import { getLastAcceptance, getLatestRun, getSite, getSiteAsks, getWindows } from "@/lib/queries";
+import { ACTION_LABEL, dayHour, hhmm, istHour, spanText, STATUS_LABEL } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
 const until = (ts: string) => hhmm(new Date(new Date(ts).getTime() + 3600_000).toISOString());
 
 // Site manager's plan (PRD F7), opened from a signed link. Shows the next 24 h: when to hold dusty
-// work, when misting runs, and an Accept button. No console password; the token limits it to one site.
+// work, when misting runs, what the agent asked of the site (each with a Done button), and an Accept button. No console password; the token limits it to one site.
 export default async function PlanPage({ params, searchParams }: {
   params: Promise<{ siteId: string }>; searchParams: Promise<{ t?: string }>;
 }) {
   const [{ siteId }, { t = "" }] = await Promise.all([params, searchParams]);
   const secret = planSecret();
   if (!secret || !verifySite(siteId, t, secret)) notFound();
-  const [site, accepted] = await Promise.all([getSite(siteId), getLastAcceptance(siteId)]);
+  const [site, accepted, asks] = await Promise.all([getSite(siteId), getLastAcceptance(siteId), getSiteAsks(siteId)]);
   const run = site ? await getLatestRun(site.ward_id) : null;
   if (!site || !run) notFound();
   const rows = (await getWindows(run.id, siteId)).slice(0, 24);
@@ -30,12 +30,37 @@ export default async function PlanPage({ params, searchParams }: {
     .sort((a, b) => b.rows.length - a.rows.length).slice(0, 2).sort((a, b) => a.from.localeCompare(b.from));
   const acceptedThisRun = accepted != null && Number(accepted.run_id) === run.id; // pg returns bigint as text
   const gain = planGain(rows);
+  const asked = askedOfSite(asks);
 
   return (
     <main className="public">
       <header className="pub-head"><Logo /><b>DustTrace</b><span className="muted small">Plan for the site manager</span></header>
       <h1>{site.name}</h1>
       {planNotices(site, run.data_mode).map((n) => <div key={n} className="banner">{n}</div>)}
+      {asked.length > 0 && (
+        <section className="panel">
+          <div className="ph"><h2>Asked of your site</h2><span className="meta">From the ward&apos;s Dust Response Agent</span></div>
+          <div className="pb">
+            <ul className="list">{asked.map((a) => (
+              <li key={a.id} className="item"><span className="bar" style={{ background: a.done_at ? "var(--line-2)" : "var(--dust)" }} />
+                <div>
+                  <div className="hd"><b>{ACTION_LABEL[a.action] ?? a.action}</b>{a.at && <span>at {dayHour(a.at)}</span>}</div>
+                  <p>{a.reason}</p>
+                  {a.done_at ? <p className="small muted">You marked this done {dayHour(a.done_at)}. The ward can see it.</p> : (
+                    <form action={markSiteDone} className="decide">
+                      <input type="hidden" name="site_id" value={site.id} />
+                      <input type="hidden" name="t" value={t} />
+                      <input type="hidden" name="action_id" value={a.id} />
+                      <button className="btn primary">Done</button>
+                    </form>
+                  )}
+                </div>
+              </li>
+            ))}</ul>
+            <p className="small muted" style={{ margin: "10px 0 0" }}>Tap Done once the work is done. The ward officer sees your reply on the case; the air readings downwind show whether it helped.</p>
+          </div>
+        </section>
+      )}
       <section className="panel">
         <div className="ph"><h2>Next 24 hours</h2><span className="meta">From {dayHour(rows[0]?.ts ?? run.issued_at)}</span></div>
         <div className="pb"><WindowStrip rows={rows} tall /></div>
