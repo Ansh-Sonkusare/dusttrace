@@ -5,7 +5,7 @@ import { canAnswerPhoto, parsePhotoReply } from "./cases";
 import { q } from "./db";
 import { cleanJpeg, type Jpeg } from "./photo";
 import { parseMark } from "./photoLabel";
-import { planSecret, verifySite } from "./plan";
+import { parseSiteDone, planSecret, verifySite } from "./plan";
 import { getReportedPlaces } from "./queries";
 import { parseReview, REPORT_ERROR } from "./report";
 import { candidateSite, parseCandidateVerdict, placeSite } from "./sites";
@@ -72,6 +72,25 @@ export async function acceptPlan(form: FormData): Promise<void> {
     [siteId],
   );
   revalidatePath(`/plan/${siteId}`);
+}
+
+// The site manager marks something the agent asked of the site as done (issue #101). Same signed link as the plan;
+// only an action of this site's open case routed to the site, and only once.
+export async function markSiteDone(form: FormData): Promise<void> {
+  const parsed = parseSiteDone(form);
+  if (!parsed.ok) return;
+  const { siteId, token, actionId } = parsed.value;
+  const secret = planSecret();
+  if (!secret || !verifySite(siteId, token, secret)) return;
+  await q(
+    `insert into site_action_done (action_id)
+     select a.id from case_actions a join cases c on c.id = a.case_id
+      where a.id = $1 and c.site_id = $2 and c.closed_at is null and a.route = 'site' and a.phase = 'final'
+     on conflict (action_id) do nothing`,
+    [actionId, siteId],
+  );
+  revalidatePath(`/plan/${siteId}`);
+  revalidatePath("/cases");
 }
 
 // An officer confirms or rejects a satellite candidate (F2). A confirmed one becomes a real site

@@ -285,6 +285,7 @@ export interface CaseAction {
   id: number; phase: "initial" | "final"; action: string; type: string; route: "auto" | "site" | "L1" | "L2";
   rule: string; reason: string; status: string; at: string | null; deadline: string | null; decided_by: string | null;
   reply: PhotoReplyRow | null;
+  site_done_at: string | null; // the site manager marked it done on the plan link (issue #101)
 }
 export interface CaseRow {
   id: number; site_id: string; site_name: string; demo: boolean; ward_id: string; state: string; triggers: string[]; signals: string[];
@@ -298,7 +299,7 @@ export async function getOpenCases(): Promise<CaseRow[]> {
   const rows = await q<CaseRow>(
     `select c.id, c.site_id, s.name as site_name, s.demo, s.ward_id, c.state, c.triggers, c.signals, c.hypotheses, c.what_changed,
             c.stop_reason, c.opened_at, c.updated_at,
-            coalesce((select json_agg(to_jsonb(a) || jsonb_build_object('reply',
+            coalesce((select json_agg(to_jsonb(a) || jsonb_build_object('site_done_at', (select d.at from site_action_done d where d.action_id = a.id), 'reply',
                        (select jsonb_build_object('received', r.received, 'finding', r.finding, 'answered_at', r.answered_at,
                                                   'width', r.width, 'height', r.height)
                           from evidence_replies r where r.action_id = a.id)) order by a.phase desc, a.id)
@@ -729,4 +730,15 @@ export async function getRunLog(limit = 24): Promise<import("./runLog").RunLogRo
   );
   return rows.map((x) => ({ ...x, id: Number(x.id), created_at: iso(x.created_at), issued_at: iso(x.issued_at),
     newest_real: x.newest_real ? iso(x.newest_real) : null }));
+}
+
+// What the agent asked of a site (issue #101): the final actions on its open case, with the site's reply if any.
+export async function getSiteAsks(siteId: string): Promise<import("./plan").SiteAsk[]> {
+  const rows = await q<import("./plan").SiteAsk>(
+    `select a.id, a.action, a.rule, a.reason, a.route, a.phase, a.at, d.at as done_at
+       from case_actions a join cases c on c.id = a.case_id left join site_action_done d on d.action_id = a.id
+      where c.site_id = $1 and c.closed_at is null and a.phase = 'final' and a.route = 'site'`,
+    [siteId],
+  );
+  return rows.map((r) => ({ ...r, id: Number(r.id), at: r.at ? iso(r.at) : null, done_at: r.done_at ? iso(r.done_at) : null }));
 }

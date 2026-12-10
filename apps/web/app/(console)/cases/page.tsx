@@ -63,8 +63,8 @@ function DoneRow({ a }: { a: CaseAction }) {
   return (
     <li>
       <span className="dn-what"><b>{ACTION_LABEL[a.action] ?? a.action}</b> <span className="muted">{a.rule} · {ROUTE_LABEL[a.route]}</span></span>
-      <span className={`pill ${TONE[a.status] ?? ""}`}>{STATUS_WORD[a.status] ?? a.status}</span>
-      <span className="dn-why muted">{a.reason}</span>
+      {a.site_done_at ? <span className="pill go">Done by site</span> : <span className={`pill ${TONE[a.status] ?? ""}`}>{STATUS_WORD[a.status] ?? a.status}</span>}
+      <span className="dn-why muted">{a.reason}{a.site_done_at ? ` The site marked it done ${dayHour(a.site_done_at)}.` : ""}</span>
     </li>
   );
 }

@@ -1,5 +1,6 @@
 // Site-manager plan (PRD F7): a signed per-site link and the misting schedule. Pure, unit-tested.
 import { createHmac, timingSafeEqual } from "node:crypto";
+import type { Parsed } from "./officer";
 
 export function signSite(siteId: string, secret: string): string {
   return createHmac("sha256", secret).update(`plan:${siteId}`).digest("base64url").slice(0, 32);
@@ -44,4 +45,23 @@ const DATA_NOTICE: Record<string, string> = {
 export function planNotices(site: { demo: boolean }, dataMode: string): string[] {
   return [...(site.demo ? ["Demo site for the DustTrace prototype, at an approximate position."] : []),
           ...(DATA_NOTICE[dataMode] ? [DATA_NOTICE[dataMode]] : [])];
+}
+
+// What the agent asked of the site (issue #101): the final actions on the site's open case that are the site
+// manager's to do. Waiting ones first, soonest due first (no time last); the ones the site marked done after.
+export interface SiteAsk { id: number; action: string; rule: string; reason: string; route: string; phase: string; at: string | null; done_at: string | null }
+export function askedOfSite<T extends SiteAsk>(actions: T[]): T[] {
+  const mine = actions.filter((a) => a.route === "site" && a.phase === "final");
+  const due = (a: T) => (a.at ? Date.parse(a.at) : Infinity);
+  return [...mine.filter((a) => !a.done_at).sort((a, b) => due(a) - due(b) || a.id - b.id),
+          ...mine.filter((a) => a.done_at).sort((a, b) => a.id - b.id)];
+}
+
+export function parseSiteDone(form: FormData): Parsed<{ siteId: string; token: string; actionId: number }> {
+  const siteId = String(form.get("site_id") ?? "");
+  const token = String(form.get("t") ?? "");
+  const raw = String(form.get("action_id") ?? "");
+  const actionId = Number(raw);
+  if (!siteId || !token || !/^\d{1,15}$/.test(raw) || !Number.isSafeInteger(actionId)) return { ok: false, error: "Unknown request." };
+  return { ok: true, value: { siteId, token, actionId } };
 }

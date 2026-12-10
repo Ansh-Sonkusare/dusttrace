@@ -62,3 +62,23 @@ describe("the notices on the site manager's plan", () => {
       "This forecast uses partly synthetic station data or weather, so treat the plan as a demonstration."]);
   });
 });
+
+import { askedOfSite, parseSiteDone } from "../lib/plan";
+
+describe("what the agent asked of the site (issue #101)", () => {
+  const f = (o: Record<string, string>) => { const x = new FormData(); Object.entries(o).forEach(([k, v]) => x.set(k, v)); return x; };
+  it("reads the site, its token and the action from the Done form", () => {
+    expect(parseSiteDone(f({ site_id: "D", t: "tok", action_id: "42" }))).toEqual({ ok: true, value: { siteId: "D", token: "tok", actionId: 42 } });
+    expect(parseSiteDone(f({ site_id: "D", t: "tok", action_id: "4x" })).ok).toBe(false);
+    expect(parseSiteDone(f({ site_id: "", t: "tok", action_id: "4" })).ok).toBe(false);
+  });
+  it("lists only the site's own final actions, waiting ones first, by when they are due", () => {
+    const a = (id: number, o: Partial<{ route: string; phase: string; at: string | null; done_at: string | null }>) =>
+      ({ id, action: "PRE_WET_SITE", rule: "D2", reason: "r", route: "site", phase: "final", at: null, done_at: null, ...o });
+    const out = askedOfSite([
+      a(1, { done_at: "2026-12-10T10:00:00Z" }), a(2, { at: "2026-12-10T12:00:00Z" }), a(3, { route: "L1" }),
+      a(4, { phase: "initial" }), a(5, { at: "2026-12-10T09:00:00Z" }), a(6, {}),
+    ]);
+    expect(out.map((x) => x.id)).toEqual([5, 2, 6, 1]);
+  });
+});
