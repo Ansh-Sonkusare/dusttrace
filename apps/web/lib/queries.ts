@@ -691,3 +691,42 @@ export async function getNodes(): Promise<MapNode[]> {
     return { ...r, last_seen_at, status: nodeStatus(last_seen_at, now) };
   });
 }
+
+// Run log (issue #99): the ward's latest runs and what each did, from what it left behind. A step that runs after the
+// forecast row is written (alerts to phones, AI notes, case changes) is counted up to the next run of the same ward.
+export async function getRunLog(limit = 24): Promise<import("./runLog").RunLogRow[]> {
+  const rows = await q<import("./runLog").RunLogRow>(
+    `with r as (
+       select id, ward_id, created_at, issued_at, data_mode, metrics,
+              coalesce(lead(created_at) over w, now()) as next_at,
+              coalesce(lag(created_at) over w, created_at - interval '1 hour') as prev_at
+         from runs where ward_id=$1 window w as (partition by ward_id order by created_at)
+        order by created_at desc limit $2)
+     select r.id, r.created_at, r.issued_at, r.data_mode,
+            case when jsonb_typeof(r.metrics->'stations') = 'array' then jsonb_array_length(r.metrics->'stations') else 0 end as stations,
+            r.metrics->>'newest_real_reading' as newest_real,
+            coalesce((r.metrics#>>'{filled,hours}')::int, 0) as filled_hours,
+            coalesce((r.metrics->>'weather_hours')::int, 0) as weather_hours,
+            coalesce((r.metrics->>'forecast_hours')::int, 0) as forecast_hours,
+            (r.metrics->>'mae_model')::float as mae_model, (r.metrics->>'mae_persistence')::float as mae_persistence,
+            coalesce((r.metrics#>>'{verified,checked}')::int, 0) as checked, coalesce((r.metrics#>>'{verified,drop}')::int, 0) as drops,
+            (select count(*)::int from dust_scores d where d.run_id = r.id) as scores,
+            (select count(*)::int from alerts a where a.run_id = r.id) as alerts,
+            (select count(*)::int from cases c where c.opened_run_id = r.id) as opened,
+            (select count(*)::int from citizen_reports cr join sites s on s.id = cr.site_id
+              where s.ward_id = r.ward_id and cr.at >= r.prev_at and cr.at < r.created_at) as reports_in,
+            coalesce((select json_agg(json_build_object('case_id', h.case_id, 'site_id', c.site_id, 'site_name', s.name,
+                                                        'state', h.state, 'reason', h.reason) order by h.at)
+                        from case_states h join cases c on c.id = h.case_id join sites s on s.id = c.site_id
+                       where h.run_id = r.id), '[]') as changes,
+            coalesce((select json_agg(json_build_object('title', d.title, 'channel', d.channel, 'ok', d.ok) order by d.at)
+                        from alert_deliveries d where d.ward_id = r.ward_id and d.at >= r.created_at and d.at < r.next_at), '[]') as phones,
+            coalesce((select json_agg(json_build_object('case_id', e.case_id, 'headline', e.text->>'headline') order by e.at)
+                        from case_explanations e join cases c on c.id = e.case_id join sites s on s.id = c.site_id
+                       where s.ward_id = r.ward_id and e.at >= r.created_at and e.at < r.next_at), '[]') as notes
+       from r order by r.created_at desc`,
+    [await ward(), limit],
+  );
+  return rows.map((x) => ({ ...x, id: Number(x.id), created_at: iso(x.created_at), issued_at: iso(x.issued_at),
+    newest_real: x.newest_real ? iso(x.newest_real) : null }));
+}

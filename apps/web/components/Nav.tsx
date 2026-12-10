@@ -12,6 +12,7 @@ const ITEMS = [
   { href: "/resident-reports", label: "Resident reports", icon: <><path d="M4 5h16v11H9l-5 4z" /><path d="M8 9h8M8 12h5" /></> },
   { href: "/sites", label: "Sites", icon: <><path d="M4 21V9l6-4v16" /><path d="M10 21V11h10v10" /><path d="M3 21h18" /></> },
   { href: "/report", label: "Weekly report", icon: <><path d="M6 3h9l3 3v15H6z" /><path d="M9 10h6M9 14h6M9 18h4" /></> },
+  { href: "/runs", label: "Run log", icon: <><circle cx="12" cy="12" r="8" /><path d="M12 8v4l3 2" /></> },
   { href: "/data", label: "Data check", icon: <><ellipse cx="12" cy="6" rx="7" ry="3" /><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6" /><path d="M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6" /></> },
 ];
 
